@@ -73,6 +73,7 @@ Tested
   - PA2200
   - PAX1800 (v1, v2)
   - PAX1800-Lite
+  - PAX3600
   - PAX5400
 
 * Ubiquiti

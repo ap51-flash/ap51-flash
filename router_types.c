@@ -56,6 +56,7 @@ static const struct router_type *router_types[] = {
 	&pax1800.router_type,
 	&pax1800v2.router_type,
 	&pax1800lite.router_type,
+	&pax3600.router_type,
 	&pax5400.router_type,
 	NULL,
 };
