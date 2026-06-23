@@ -15,6 +15,7 @@
 #include "router_images.h"
 #include "router_redboot.h"
 #include "router_tftp_client.h"
+#include "router_tftp_server.h"
 #include "router_netconsole.h"
 #include "router_types.h"
 #include "socket.h"
@@ -253,6 +254,13 @@ static void handle_arp_packet(const char *packet_buff, int packet_buff_len,
 		break;
 	case NODE_STATUS_RESET_SENT:
 	case NODE_STATUS_FINISHED:
+		/* tftp_server_detect_pre() keeps ARP-probing the device, and
+		 * the boot loader may still answer these probes
+		 */
+		if (node->flash_mode == FLASH_MODE_TFTP_SERVER &&
+		    !tftp_server_flash_completed(node, arphdr))
+			break;
+
 		if (node->flash_mode != FLASH_MODE_NETCONSOLE) {
 			fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: flash complete. Device ready to unplug.\n",
 				node->his_mac_addr[0], node->his_mac_addr[1],
@@ -429,6 +437,11 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 										FLASH_PAGE_SIZE) * FLASH_PAGE_SIZE;
 				node->image_state.offset = 0;
 
+				/* no read request marks this transfer as
+				 * globally counted in server mode
+				 */
+				node->image_state.count_globally = 1;
+
 				fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: connection to tftp server established - uploading %u blocks ...\n",
 					node->his_mac_addr[0],
 					node->his_mac_addr[1],
@@ -497,6 +510,8 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 						router_images_close_path(node);
 						if (node->flash_mode == FLASH_MODE_TFTP_CLIENT)
 							tftp_client_flash_time_set(node);
+						else if (node->flash_mode == FLASH_MODE_TFTP_SERVER)
+							tftp_server_flash_time_set(node);
 						node->status = NODE_STATUS_FINISHED;
 						break;
 					case FLASH_MODE_REDBOOT:
