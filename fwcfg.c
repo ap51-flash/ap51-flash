@@ -45,6 +45,10 @@ static unsigned int fwcfg_parse_sizes(struct router_image *router_image,
 		if (!line)
 			break;
 
+		/* strtok_r() only splits on '\n': drop the '\r' of a CRLF
+		 * file and other trailing whitespace
+		 */
+		rtrim(line);
 		if (strlen(line) == 0)
 			continue;
 
@@ -56,7 +60,6 @@ static unsigned int fwcfg_parse_sizes(struct router_image *router_image,
 
 		if (line[0] == '[') {
 			/* section */
-			rtrim(line);
 			line_len = strlen(line);
 			if (line[line_len - 1] != ']') {
 				fprintf(stderr,
