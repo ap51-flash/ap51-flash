@@ -23,7 +23,7 @@ static void rtrim(char *s)
 
 	/* use an index: walking a pointer back would form &s[-1] */
 	while (len > 0) {
-		if (!isspace(s[len - 1]))
+		if (!isspace((unsigned char)s[len - 1]))
 			break;
 
 		s[--len] = '\0';
