@@ -348,6 +348,16 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 				goto out;
 			}
 
+			/* describe the requested file before opening the
+			 * image: if the open fails, the state must say that
+			 * nothing of it was sent (the RedBoot state machine
+			 * compares bytes_sent against flash_size)
+			 */
+			node->image_state.bytes_sent = 0;
+			node->image_state.file_size = file_info->file_size;
+			node->image_state.flash_size = file_info->file_fsize;
+			node->image_state.offset = file_info->file_offset;
+
 			if (node->image_state.fd <= 0) {
 				ret = router_images_open_path(node);
 				if (ret < 0)
@@ -363,10 +373,6 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 				file_name,file_info->file_name,
 				node->router_type->image->path ? node->router_type->image->path : "embedded image",
 				((file_info->file_fsize + TFTP_PAYLOAD_SIZE - 1) / TFTP_PAYLOAD_SIZE));
-
-			node->image_state.file_size = file_info->file_size;
-			node->image_state.flash_size = file_info->file_fsize;
-			node->image_state.offset = file_info->file_offset;
 			break;
 		}
 
