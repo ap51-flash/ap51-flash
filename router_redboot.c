@@ -305,6 +305,18 @@ void redboot_main(struct node *node, const char *telnet_msg)
 		redboot_priv->redboot_state = REDBOOT_STATE_LD_ROOTFS;
 		break;
 	case REDBOOT_STATE_LD_ROOTFS:
+		ret = redboot_transfer_done(node, "rootfs", telnet_msg);
+		if (ret == 0) {
+			/* nothing to answer; keep RedBoot from retransmitting
+			 * the output
+			 */
+			telnet_send_ack(node);
+			break;
+		}
+
+		if (ret < 0)
+			goto redboot_failure;
+
 		file_info = router_image_get_file(node->router_type, "kernel");
 		if (!file_info)
 			return;
