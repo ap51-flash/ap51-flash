@@ -89,6 +89,15 @@ static void arp_init(const uint8_t *src_mac, const uint8_t *dst_mac,
 	out_arphdr->ea_hdr.ar_op = htons(arp_type);
 	memcpy(out_arphdr->arp_sha, src_mac, ETH_ALEN);
 	store_ip_addr(out_arphdr->arp_spa, src_ip);
+
+	/* out_packet_buff is reused, arp_tha must not be the one of a previous
+	 * packet. It is unknown in a request
+	 */
+	if (arp_type == ARPOP_REPLY)
+		memcpy(out_arphdr->arp_tha, dst_mac, ETH_ALEN);
+	else
+		memset(out_arphdr->arp_tha, 0, ETH_ALEN);
+
 	store_ip_addr(out_arphdr->arp_tpa, dst_ip);
 }
 
