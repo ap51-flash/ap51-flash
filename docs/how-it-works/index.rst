@@ -254,8 +254,9 @@ with RedBoot's own TFTP client.
 
 ap51-flash contains a minimal TCP implementation for this single connection:
 a SYN with an MSS option, a three-way handshake, data segments with the PSH
-flag, and retransmission of the last segment when RedBoot retransmits. There
-is no window management beyond the fixed MSS and no FIN handling.
+flag, and retransmission of the last segment when RedBoot retransmits (only an
+ACK when RedBoot already acknowledged that segment). There is no window
+management beyond the fixed MSS and no FIN handling.
 
 Wire sequence::
 
@@ -353,7 +354,9 @@ The command sequence step by step, with links to the RedBoot manual:
    ``kernel`` as raw binary via TFTP from the server address set in step 3.
    RedBoot is the TFTP client here and ap51-flash serves the ``kernel`` part
    of the *combined image* exactly as described for the TFTP client mode above. ap51-flash
-   checks that the whole kernel was transferred before continuing.
+   checks that the whole kernel was transferred before continuing. Output that
+   arrives before RedBoot requested the file is ignored, unless it reports the
+   end of the load.
 
 5. `fis init`_ (re)creates the flash partition table, answered with ``y``.
 

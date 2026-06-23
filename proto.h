@@ -28,6 +28,8 @@ struct tcp_state {
 	unsigned int his_last_len;
 	unsigned int my_seq;
 	unsigned int my_ack_seq;
+	/* my_seq of the data in packet_buff */
+	unsigned int data_seq;
 };
 
 struct image_state {
@@ -42,6 +44,8 @@ struct image_state {
 	unsigned short block_sent;
 	/* flags */
 	unsigned char count_globally:1;
+	/* a read request for the current file was served */
+	unsigned char file_requested:1;
 };
 
 int arp_req_send(const uint8_t *src_mac, const uint8_t *dst_mac,
@@ -50,6 +54,7 @@ int tftp_init_upload(struct node *node);
 int netconsole_init_upload(struct node *node);
 void telnet_handle_connection(struct node *node);
 int telnet_send_cmd(struct node *node, const char *cmd);
+int telnet_send_ack(struct node *node);
 void handle_eth_packet(char *packet_buff, int packet_buff_len);
 int proto_init(void);
 void proto_free(void);
