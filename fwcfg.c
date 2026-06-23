@@ -22,7 +22,7 @@ static void rtrim(char *s)
 	size_t len = strlen(s);
 
 	while (len > 0) {
-		if (!isspace(s[len - 1]))
+		if (!isspace((unsigned char)s[len - 1]))
 			break;
 
 		s[--len] = '\0';
