@@ -392,6 +392,11 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 										FLASH_PAGE_SIZE) * FLASH_PAGE_SIZE;
 				node->image_state.offset = 0;
 
+				/* no read request marks this transfer as
+				 * globally counted in server mode
+				 */
+				node->image_state.count_globally = 1;
+
 				fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: connection to tftp server established - uploading %i blocks ...\n",
 					node->his_mac_addr[0],
 					node->his_mac_addr[1],
