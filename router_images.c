@@ -754,7 +754,8 @@ int router_images_verify_path(const char *image_path)
 	unsigned int file_buff_size = 64 * 1024; // max CE hdr size
 	int fd, file_size, ret = -1, len;
 
-	file_buff = malloc(file_buff_size);
+	/* +1 for the NUL terminator that sscanf() in image_verify() needs */
+	file_buff = malloc(file_buff_size + 1);
 	if (!file_buff)
 		goto out;
 
@@ -773,6 +774,8 @@ int router_images_verify_path(const char *image_path)
 	}
 
 	len = ret;
+	file_buff[len] = '\0';
+
 	for (router_image = router_images; *router_image; ++router_image) {
 		if ((*router_image)->path || (*router_image)->embedded_img)
 			continue;
