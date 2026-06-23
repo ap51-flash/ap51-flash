@@ -20,13 +20,12 @@
 static void rtrim(char *s)
 {
 	size_t len = strlen(s);
-	char *t = &s[len];
 
-	while (t-- && t >= s) {
-		if (!isspace(*t))
+	while (len > 0) {
+		if (!isspace(s[len - 1]))
 			break;
 
-		*t = '\0';
+		s[--len] = '\0';
 	}
 }
 
