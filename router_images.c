@@ -508,7 +508,8 @@ static int zyxel_verify(struct router_image *router_image, const char *buff,
 	kernel_size = ntohl(zyxel_header->kernel_size);
 	rootfs_size = ntohl(zyxel_header->rootfs_size);
 
-	if ((unsigned)size != zyxel_hdr_size + kernel_size + rootfs_size)
+	/* the 32 bit sum of the header sizes could wrap */
+	if ((uint64_t)zyxel_hdr_size + kernel_size + rootfs_size != (uint64_t)size)
 		return 0;
 
 	ret = router_image_add_file(router_image, "ras.bin", size, size, 0);
