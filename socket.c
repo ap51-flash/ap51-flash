@@ -127,6 +127,12 @@ static enum listdump_action socket_rtnl_parse(struct nlmsghdr *resp,
 		if (nh->nlmsg_type != RTM_NEWLINK)
 			continue;
 
+		/* NLMSG_OK() doesn't check for the ifinfomsg. IFLA_PAYLOAD()
+		 * would underflow without it
+		 */
+		if (nh->nlmsg_len < NLMSG_LENGTH(sizeof(*ifinfomsg)))
+			continue;
+
 		ifinfomsg = NLMSG_DATA(nh);
 		attr_len = IFLA_PAYLOAD(nh);
 
