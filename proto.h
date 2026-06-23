@@ -28,6 +28,8 @@ struct tcp_state {
 	unsigned int his_last_len;
 	unsigned int my_seq;
 	unsigned int my_ack_seq;
+	/* my_seq of the data in packet_buff */
+	unsigned int data_seq;
 };
 
 struct image_state {

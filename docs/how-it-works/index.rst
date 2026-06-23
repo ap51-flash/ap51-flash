@@ -258,8 +258,9 @@ with RedBoot's own TFTP client.
 
 ap51-flash contains a minimal TCP implementation for this single connection:
 a SYN with an MSS option, a three-way handshake, data segments with the PSH
-flag, and retransmission of the last segment when RedBoot retransmits. There
-is no window management beyond the fixed MSS and no FIN handling.
+flag, and retransmission of the last segment when RedBoot retransmits (only an
+ACK when RedBoot already acknowledged that segment). There is no window
+management beyond the fixed MSS and no FIN handling.
 
 Wire sequence::
 
