@@ -636,12 +636,18 @@ static int tcp_send_ack(struct node *node)
 
 static int tcp_send_data(struct node *node, int tcp_data_len)
 {
+	node->tcp_state.data_seq = node->tcp_state.my_seq;
+
 	return tcp_send(node, tcp_data_len, TCP_DATA);
 }
 
 static int tcp_resend_data(struct node *node)
 {
 	char *packet_buff;
+
+	/* the peer already acked the buffered data, only repeat the ACK */
+	if (node->tcp_state.my_seq != node->tcp_state.data_seq)
+		return tcp_send_ack(node);
 
 	packet_buff = node->tcp_state.packet_buff + ETH_HLEN + sizeof(struct iphdr) + sizeof(struct tcphdr);
 
@@ -764,6 +770,9 @@ static void handle_tcp_packet(char *packet_buff, int packet_buff_len,
 		if (tcphdr->syn != 0)
 			goto out;
 
+		if (ntohl(tcphdr->ack_seq) > node->tcp_state.my_seq)
+			node->tcp_state.my_seq = ntohl(tcphdr->ack_seq);
+
 		/* check for retransmission */
 		if ((tcphdr->seq == node->tcp_state.his_seq) &&
 		    (tcphdr->ack_seq == node->tcp_state.his_ack_seq) &&
@@ -785,8 +794,6 @@ static void handle_tcp_packet(char *packet_buff, int packet_buff_len,
 		}
 
 		node->tcp_state.my_ack_seq += data_len;
-		if (ntohl(tcphdr->ack_seq) > node->tcp_state.my_seq)
-			node->tcp_state.my_seq = ntohl(tcphdr->ack_seq);
 		packet_buff[packet_buff_len] = '\0';
 		redboot_main(node, packet_buff + tcphdr->doff * 4);
 		break;
