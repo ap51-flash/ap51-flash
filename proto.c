@@ -672,7 +672,8 @@ int telnet_send_cmd(struct node *node, const char *cmd)
 	strncpy(packet_buff, cmd, buflen);
 	packet_buff[buflen - 1] = '\0';
 
-	return tcp_send_data(node, (int)strlen(cmd));
+	/* strncpy() may have truncated cmd */
+	return tcp_send_data(node, (int)strlen(packet_buff));
 }
 
 static void handle_tcp_packet(char *packet_buff, int packet_buff_len,
