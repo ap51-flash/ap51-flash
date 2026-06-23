@@ -226,7 +226,7 @@ Wire sequence::
      |  ACK                                     |
      |<-----------------------------------------|   image successfully transmitted
      |                                          |   device writes flash, reboots
-     |  ARP (any) from device                   |
+     |  ARP from device after reboot            |
      |<-----------------------------------------|   flash complete
 
 Details:
@@ -236,9 +236,13 @@ Details:
 * ap51-flash only processes replies that come from UDP source port ``69``.
 * The complete *ubiquiti image* (``UBNT`` or ``OPEN`` magic) is sent as one
   file, padded to a multiple of 64 KiB.
-* After the last block is acknowledged ap51-flash stops talking. The next ARP
-  frame from the device's MAC address is taken as proof that it rebooted and
-  the ``flash complete`` message is printed.
+* After the last block is acknowledged, ap51-flash keeps sending its ARP
+  probes. The boot loader may still answer them, and it may send gratuitous
+  ARP requests (e.g. when it rejected the image and restarted its TFTP
+  server). So an ARP frame from the device's MAC address is only taken as
+  proof that the new firmware came up when the device was silent for at
+  least 10 seconds before - writing the flash and rebooting takes longer.
+  Then the ``flash complete`` message is printed.
 
 
 Phase 3c: RedBoot mode
