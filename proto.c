@@ -464,7 +464,10 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 						node->status = NODE_STATUS_FINISHED;
 						break;
 					case FLASH_MODE_REDBOOT:
-						/* ignored; handled in REDBOOT_STATE_EXECY */
+						/* the rest is handled in
+						 * REDBOOT_STATE_EXECY
+						 */
+						router_images_close_path(node);
 						break;
 					case FLASH_MODE_UKNOWN:
 						/* ignore */
