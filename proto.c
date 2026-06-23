@@ -533,6 +533,12 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 			break;
 		}
 
+		/* no transfer running (or the final block was already acked and
+		 * the image closed)
+		 */
+		if (node->image_state.fd < 0)
+			goto out;
+
 		ack = tftp_block_unwrap(node, block);
 
 		if (ack != node->image_state.block_sent) {
@@ -579,6 +585,11 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 			break;
 		}
 
+		/* the final (short) block was acked; later duplicates of this
+		 * ACK are dropped by the closed image check above
+		 */
+		router_images_close_path(node);
+
 		/* don't count this file as payload? */
 		if (!node->image_state.count_globally)
 			goto out;
@@ -600,7 +611,6 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 				node->his_mac_addr[4],
 				node->his_mac_addr[5],
 				node->router_type->desc);
-			router_images_close_path(node);
 			if (node->flash_mode == FLASH_MODE_TFTP_CLIENT)
 				tftp_client_flash_time_set(node);
 			else if (node->flash_mode == FLASH_MODE_TFTP_SERVER)
@@ -608,8 +618,7 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 			node->status = NODE_STATUS_FINISHED;
 			break;
 		case FLASH_MODE_REDBOOT:
-			/* the rest is handled in REDBOOT_STATE_EXECY */
-			router_images_close_path(node);
+			/* ignored; handled in REDBOOT_STATE_EXECY */
 			break;
 		case FLASH_MODE_UKNOWN:
 			/* ignore */
