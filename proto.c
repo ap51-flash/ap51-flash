@@ -364,6 +364,7 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 			 * compares bytes_sent against flash_size)
 			 */
 			node->image_state.bytes_sent = 0;
+			node->image_state.file_requested = 1;
 			node->image_state.file_size = file_info->file_size;
 			node->image_state.flash_size = file_info->file_fsize;
 			node->image_state.offset = file_info->file_offset;
@@ -716,6 +717,12 @@ int telnet_send_cmd(struct node *node, const char *cmd)
 
 	/* strncpy() may have truncated cmd */
 	return tcp_send_data(node, (int)strlen(packet_buff));
+}
+
+/* acknowledge received output without sending a command */
+int telnet_send_ack(struct node *node)
+{
+	return tcp_send_ack(node);
 }
 
 static void handle_tcp_packet(char *packet_buff, int packet_buff_len,
