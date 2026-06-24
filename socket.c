@@ -304,6 +304,9 @@ static void print_description_sanitized(const char *description)
 	unsigned char last_char;
 	unsigned char *ptr;
 	unsigned char c;
+#if !defined(WIN32)
+	unsigned int held_c2 = 0;
+#endif
 
 	if (!description || strlen(description) == 0) {
 		fprintf(stderr, "\t(No description available)\n");
@@ -315,9 +318,42 @@ static void print_description_sanitized(const char *description)
 	ptr = (unsigned char *)description;
 	last_char = 0;
 
-	while (' ' <= *ptr) {
+	for (; *ptr != '\0'; ptr++) {
 		c = *ptr;
-		ptr++;
+
+		/* Drop control characters so a crafted interface description
+		 * cannot inject terminal escape sequences: the C0 range, DEL
+		 * and (outside Windows, whose console does not interpret C1
+		 * controls) the UTF-8 encoding of the C1 range
+		 * (U+0080-U+009F). Other bytes >= 0x80 are kept untouched -
+		 * they are lead, trail or continuation bytes in the encodings
+		 * descriptions actually use (UTF-8, the ANSI/DBCS code pages on
+		 * Windows).
+		 */
+		if (c < ' ' || c == 0x7f)
+			continue;
+
+#if !defined(WIN32)
+		/* hold each 0xc2 back until the next printed byte is known,
+		 * so a dropped byte in between cannot form a C1 pair. Count
+		 * them: dropping an inner pair joins an outer 0xc2 with the
+		 * next byte
+		 */
+		if (c == 0xc2) {
+			held_c2++;
+			continue;
+		}
+
+		if (held_c2 > 0 && c >= 0x80 && c <= 0x9f) {
+			held_c2--;
+			continue;
+		}
+
+		for (; held_c2 > 0; held_c2--) {
+			fprintf(stderr, "%c", 0xc2);
+			last_char = 0xc2;
+		}
+#endif
 
 		/* skip multiple spaces */
 		if (last_char == ' ' && last_char == c)
@@ -326,6 +362,11 @@ static void print_description_sanitized(const char *description)
 		fprintf(stderr, "%c", c);
 		last_char = c;
 	}
+
+#if !defined(WIN32)
+	for (; held_c2 > 0; held_c2--)
+		fprintf(stderr, "%c", 0xc2);
+#endif
 
 	fprintf(stderr, ")\n");
 }
