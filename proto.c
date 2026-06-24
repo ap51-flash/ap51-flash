@@ -33,7 +33,8 @@ enum tcp_packet_type {
 
 #define PACKET_BUFF_LEN 2000
 #define ARP_LEN (sizeof(struct ether_header) + sizeof(struct ether_arp))
-#define MAX_TCP_PAYLOAD (ETH_DATA_LEN - ETH_HLEN - sizeof(struct iphdr) - \
+/* ETH_DATA_LEN is the MTU, which already excludes the ethernet header */
+#define MAX_TCP_PAYLOAD (ETH_DATA_LEN - sizeof(struct iphdr) - \
 			 sizeof(struct tcphdr))
 
 static char *out_packet_buff;
