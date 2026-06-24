@@ -427,7 +427,12 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 	/* TFTP ack */
 	case 4:
 		if (block == 0) {
-			if (node->flash_mode == FLASH_MODE_TFTP_SERVER) {
+			/* ACK 0 is also the in-order ACK of the wrapped block
+			 * 65536. It only (re)starts the upload before the
+			 * upload got past block 1
+			 */
+			if (node->flash_mode == FLASH_MODE_TFTP_SERVER &&
+			    node->image_state.bytes_sent <= TFTP_PAYLOAD_SIZE) {
 				/* the device retransmits its ACK 0 when our
 				 * first DATA packet got lost. Only open the
 				 * image for the first one
@@ -442,6 +447,10 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 				node->image_state.flash_size = ((node->router_type->image->file_size + FLASH_PAGE_SIZE - 1) /
 										FLASH_PAGE_SIZE) * FLASH_PAGE_SIZE;
 				node->image_state.offset = 0;
+
+				/* a retransmitted ACK 0 restarts from block 1 */
+				node->image_state.bytes_sent = 0;
+				node->image_state.last_packet_size = 0;
 
 				/* no read request marks this transfer as
 				 * globally counted in server mode
