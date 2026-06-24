@@ -425,7 +425,13 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 	/* TFTP ack */
 	case 4:
 		if (block == 0) {
-			if (node->flash_mode == FLASH_MODE_TFTP_SERVER) {
+			/* the device's tftp server accepted our write request.
+			 * Later ACK 0s (retransmits, or the in-order ACK of
+			 * the wrapped block 65536) must not set up the upload
+			 * again
+			 */
+			if (node->flash_mode == FLASH_MODE_TFTP_SERVER &&
+			    node->status == NODE_STATUS_DETECTED) {
 				ret = router_images_open_path(node);
 				if (ret < 0)
 					return;
