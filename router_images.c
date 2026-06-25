@@ -589,6 +589,16 @@ static int router_image_init_embedded(struct router_image *router_image)
 	if (!src)
 		goto out;
 
+	/* image_verify() takes the size as an int. Its size checks cast it to
+	 * uint64_t, which sign-extends a negative int.
+	 */
+	if (size > INT_MAX) {
+		fprintf(stderr, "Embedded image '%s' is too large to process\n",
+			router_image->desc);
+		router_image->embedded_img = NULL;
+		goto out;
+	}
+
 	/* image_verify() parses the header with sscanf(), which reads until
 	 * a NUL. The embedded image is not NUL-terminated.
 	 */
