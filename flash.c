@@ -126,10 +126,17 @@ static void node_list_maintain(void)
 
 void our_mac_set(struct node *node)
 {
+	int i;
+
 	memcpy(node->our_mac_addr, our_mac, ETH_ALEN);
 
-	/* TODO: 256 addresses might not be sufficient */
-	our_mac[5]++;
+	/* hand out a distinct source MAC per detected device. The carry stops
+	 * at the second-to-last octet: 00:ba:be:ca:xx:xx
+	 */
+	for (i = ETH_ALEN - 1; i >= ETH_ALEN - 2; i--) {
+		if (++our_mac[i] != 0)
+			break;
+	}
 }
 
 static void sig_handler(int signal)
