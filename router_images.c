@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -580,6 +581,14 @@ static int router_image_verify(struct router_image *router_image,
 	return ret;
 }
 
+/* image_verify() takes the size as an int. Its size checks cast it to
+ * uint64_t, which sign-extends a negative int.
+ */
+static bool router_image_size_valid(uint64_t size)
+{
+	return size <= INT_MAX;
+}
+
 static int router_image_init_embedded(struct router_image *router_image)
 {
 	const char *src = NULL;
@@ -775,6 +784,7 @@ int router_images_verify_path(const char *image_path)
 	char *file_buff = NULL, found_consumer = 0;
 	unsigned int file_buff_size = IMAGE_HDR_MAX_LEN;
 	int fd, file_size, ret = -1, len;
+	off_t file_size_off;
 
 	file_buff = malloc(file_buff_size);
 	if (!file_buff)
@@ -795,19 +805,30 @@ int router_images_verify_path(const char *image_path)
 	}
 
 	len = ret;
+
+	file_size_off = lseek(fd, 0, SEEK_END);
+	if (file_size_off < 0) {
+		fprintf(stderr, "Unable to retrieve file size of '%s': %s - ignoring file\n",
+			image_path, strerror(errno));
+		ret = 0;
+		goto close_fd;
+	}
+
+	if (!router_image_size_valid((uint64_t)file_size_off)) {
+		fprintf(stderr, "Image '%s' is too large to process - ignoring file\n",
+			image_path);
+		ret = 0;
+		goto close_fd;
+	}
+
+	file_size = (int)file_size_off;
+
 	for (router_image = router_images; *router_image; ++router_image) {
 		if ((*router_image)->path || (*router_image)->embedded_img)
 			continue;
 
 		if (!(*router_image)->image_verify)
 			continue;
-
-		file_size = (int)lseek(fd, 0, SEEK_END);
-		if (file_size < 0) {
-			fprintf(stderr, "Unable to retrieve file size of '%s': %s\n",
-				image_path, strerror(errno));
-			continue;
-		}
 
 		(*router_image)->path = image_path;
 		ret = router_image_verify(*router_image, file_buff, len,
