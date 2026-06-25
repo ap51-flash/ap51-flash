@@ -115,7 +115,9 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	progname = argv[0];
+	/* execve() may be called with an empty argv */
+	if (argc > 0 && argv[0])
+		progname = argv[0];
 	if (print_help) {
 		usage(progname);
 		goto out;
