@@ -30,10 +30,7 @@ struct router_image {
 			    unsigned int buff_len, int size);
 	const char *path;
 	char *embedded_img;
-#if defined(LINUX)
-	char *embedded_img_pre_check;
-	unsigned int embedded_file_size;
-#elif defined(OSX)
+#if defined(LINUX) || defined(OSX)
 	char *embedded_img_pre_check;
 	unsigned long embedded_file_size;
 #elif defined(WIN32)

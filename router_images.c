@@ -464,11 +464,6 @@ static int ce_verify(struct router_image *router_image, const char *buff,
 		image_size += file_size;
 	}
 
-	if (image_size > (unsigned)size) {
-		fprintf(stderr, "Error - bogus CE image: claimed size bigger than actual size\n");
-		return 0;
-	}
-
 	router_image->file_size = image_size;
 
 	/* calculate size of files referenced by fwupgrade.cfg of each router */
@@ -592,12 +587,12 @@ static bool router_image_size_valid(uint64_t size)
 static int router_image_init_embedded(struct router_image *router_image)
 {
 	const char *src = NULL;
-	unsigned int size = 0;
+	uint64_t size = 0;
 	int ret = 0;
 
 #if defined(LINUX) || defined(OSX)
 	src = router_image->embedded_img_pre_check;
-	size = (unsigned int)router_image->embedded_file_size;
+	size = router_image->embedded_file_size;
 #elif defined(WIN32)
 	HGLOBAL hGlobal;
 	HRSRC hRsrc;
@@ -615,7 +610,15 @@ static int router_image_init_embedded(struct router_image *router_image)
 	if (!src)
 		goto out;
 
-	ret = router_image_verify(router_image, src, size, size);
+	if (!router_image_size_valid(size)) {
+		fprintf(stderr, "Embedded image '%s' is too large to process\n",
+			router_image->desc);
+		router_image->embedded_img = NULL;
+		goto out;
+	}
+
+	ret = router_image_verify(router_image, src, (unsigned int)size,
+				  (int)size);
 	if (ret != 1)
 		router_image->embedded_img = NULL;
 
