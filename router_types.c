@@ -28,6 +28,15 @@
 int router_types_priv_size = 0;
 static DECLARE_LIST_HEAD(mac_allowlist);
 
+/* the slices of the per-node private area are packed back-to-back. Round
+ * each one up to the size of union node_priv_align, so every slice is aligned
+ * like node->priv. The pointer width is not enough for 64 bit types on 32 bit
+ * targets.
+ */
+#define ROUTER_PRIV_ALIGN sizeof(union node_priv_align)
+#define ROUTER_PRIV_SIZE(s) \
+	(((s) + (ROUTER_PRIV_ALIGN - 1)) & ~(size_t)(ROUTER_PRIV_ALIGN - 1))
+
 static const struct router_type *router_types[] = {
 	&a40.router_type,
 	&a42.router_type,
@@ -164,7 +173,7 @@ int router_types_init(void)
 			goto out;
 		}
 
-		router_types_priv_size += (*router_type)->priv_size;
+		router_types_priv_size += ROUTER_PRIV_SIZE((*router_type)->priv_size);
 	}
 
 	ret = 0;
@@ -190,7 +199,7 @@ int router_types_detect_main(struct node *node, const char *packet_buff,
 {
 	const struct router_type **router_type;
 	struct router_info *router_info;
-	void *priv = node + 1;
+	void *priv = node->priv;
 	int ret = 0;
 
 	for (router_type = router_types; *router_type; ++router_type) {
@@ -279,7 +288,7 @@ int router_types_detect_main(struct node *node, const char *packet_buff,
 		break;
 
 next:
-		priv = (char *)priv + (*router_type)->priv_size;
+		priv = (char *)priv + ROUTER_PRIV_SIZE((*router_type)->priv_size);
 	}
 
 	return ret;
