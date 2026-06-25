@@ -326,11 +326,9 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 		file_name = packet_buff + sizeof(struct udphdr) + 2;
 		switch (node->flash_mode) {
 		case FLASH_MODE_UKNOWN:
-			/* ignore */
-			break;
 		case FLASH_MODE_TFTP_SERVER:
-			/* ignored; handled in node_list_maintain */
-			break;
+			/* ignore; server mode is handled in node_list_maintain */
+			goto out;
 		case FLASH_MODE_REDBOOT:
 		case FLASH_MODE_TFTP_CLIENT:
 		case FLASH_MODE_NETCONSOLE:
