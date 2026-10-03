@@ -232,6 +232,9 @@ close_sock:
 
 pcap_t *pcap_fp = NULL;
 
+/* capture whole frames */
+#define PCAP_SNAPLEN 65535
+
 /* pcap can't wait for the timeout_ms requested by socket_read(); a short
  * read timeout lets the main loop check its deadline often enough
  */
@@ -546,7 +549,8 @@ out:
 	char error[PCAP_ERRBUF_SIZE];
 
 #if WIN32
-	pcap_fp = pcap_open_live(iface, 1500, 1, PCAP_READ_TIMEOUT_MS, error);
+	pcap_fp = pcap_open_live(iface, PCAP_SNAPLEN, 1, PCAP_READ_TIMEOUT_MS,
+				 error);
 	if (!pcap_fp) {
 		fprintf(stderr, "Error opening adapter: %s\n", error);
 		return -1;
@@ -571,7 +575,7 @@ out:
 		return -1;
 	}
 
-	ret = pcap_set_snaplen(pcap_fp, 1500);
+	ret = pcap_set_snaplen(pcap_fp, PCAP_SNAPLEN);
 	if (ret != 0) {
 		fprintf(stderr, "Error setting pcap snaplen: %s\n",
 			pcap_statustostr(ret));
