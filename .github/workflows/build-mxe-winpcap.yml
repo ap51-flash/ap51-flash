@@ -11,12 +11,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: add mxe deb repository
-        uses: myci-actions/add-deb-repo@10
-        with:
-          repo: deb http://pkg.mxe.cc/repos/apt/ focal main
-          repo-name: mxe
-          key-server: keyserver.ubuntu.com
-          keys: C6BF758A33A3A276
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xC6BF758A33A3A276' | sudo gpg --dearmor -o /etc/apt/keyrings/mxe.gpg
+          echo 'deb [signed-by=/etc/apt/keyrings/mxe.gpg] http://pkg.mxe.cc/repos/apt/ focal main' | sudo tee /etc/apt/sources.list.d/mxe.list
+          # the MXE key is only self-signed with SHA1, which apt's sqv rejects
+          sudo install -d -m 0755 /etc/crypto-policies/back-ends
+          sed -e '/^sha1\.second_preimage_resistance/d' \
+              -e '/^\[hash_algorithms\]/a sha1.second_preimage_resistance = "always"' \
+              /usr/share/apt/default-sequoia.config | sudo tee /etc/crypto-policies/back-ends/apt-sequoia.config
       - name: Install dependencies
         run: |
           sudo apt update
