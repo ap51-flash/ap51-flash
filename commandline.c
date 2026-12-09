@@ -7,6 +7,7 @@
 #include <getopt.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "flash.h"
@@ -79,6 +80,7 @@ int main(int argc, char* argv[])
 	bool print_version = false;
 	int c;
 	char *iface = NULL;
+	char *iface_alloc = NULL;
 	int ret = -1;
 	bool load_embedded = true;
 	const char *progname = "ap51-flash";
@@ -113,7 +115,9 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	progname = argv[0];
+	/* execve() may be called with an empty argv */
+	if (argc > 0 && argv[0])
+		progname = argv[0];
 	if (print_help) {
 		usage(progname);
 		goto out;
@@ -139,7 +143,9 @@ int main(int argc, char* argv[])
 	}
 
 	iface = socket_find_iface_by_index(argv[0]);
-	if (!iface)
+	if (iface)
+		iface_alloc = iface;
+	else
 		iface = argv[0];
 
 	argc -= 1;
@@ -148,8 +154,7 @@ int main(int argc, char* argv[])
 	router_images_init();
 
 	while (argc > 0) {
-		ret = router_images_verify_path(argv[0]);
-		if (ret < 0)
+		if (router_images_verify_path(argv[0]) < 0)
 			goto out;
 
 		argc -= 1;
@@ -178,5 +183,6 @@ int main(int argc, char* argv[])
 	ret = flash_start(iface);
 
 out:
+	free(iface_alloc);
 	return ret;
 }
