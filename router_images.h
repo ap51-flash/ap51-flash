@@ -30,10 +30,7 @@ struct router_image {
 			    unsigned int buff_len, int size);
 	const char *path;
 	char *embedded_img;
-#if defined(LINUX)
-	char *embedded_img_pre_check;
-	unsigned int embedded_file_size;
-#elif defined(OSX)
+#if defined(LINUX) || defined(OSX)
 	char *embedded_img_pre_check;
 	unsigned long embedded_file_size;
 #elif defined(WIN32)
@@ -68,7 +65,8 @@ bool router_images_available(void);
 void router_images_print_desc(void);
 int router_images_verify_path(const char *image_path);
 int router_images_open_path(struct node *node);
-int router_images_read_data(char *dst, struct node *node);
+int router_images_read_data(char *dst, struct node *node,
+			    unsigned int pos);
 void router_images_close_path(struct node *node);
 unsigned int router_image_get_size(struct router_type *router_type);
 struct file_info *router_image_get_file_info(struct router_image *router_image,
