@@ -383,6 +383,9 @@ class RedBootDevice(Device):
             raise DeviceError(f"unexpected SYN flags {syn.flags:#x}")
         if syn.tcp_options[:2] != b"\x02\x04":
             raise DeviceError("SYN without MSS option")
+        mss = struct.unpack("!H", syn.tcp_options[2:4])[0]
+        if mss != 1460:
+            raise DeviceError(f"unexpected MSS {mss}")
 
         self.peer = (syn.src, syn.ip_src, syn.sport)
         self.peer_ip = syn.ip_src
