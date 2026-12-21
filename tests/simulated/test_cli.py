@@ -74,9 +74,10 @@ def test_missing_image(ap51_binary, tmp_path):
     "data",
     [
         b"CI00010000",  # truncated header
+        images.pad(b"CI0001000000010000", 64 * 1024),  # sizes beyond file
         images.pad(b"CE01OM2P", 100),  # no file table
     ],
-    ids=["ci-short", "ce-short"],
+    ids=["ci-short", "ci-oversize", "ce-short"],
 )
 def test_malformed_image(ap51_binary, tmp_path, data):
     path = tmp_path / "bad.bin"
