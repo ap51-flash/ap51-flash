@@ -54,6 +54,15 @@ def test_no_image(ap51_binary, tmp_path):
     assert "no images specified" in res.stderr
 
 
+def test_unsupported_image(ap51_binary, tmp_path):
+    path = tmp_path / "random.bin"
+    path.write_bytes(images.payload(70000, "random"))
+    res = run(ap51_binary, ["eth0", path])
+    assert res.returncode != 0
+    assert f"Unsupported image '{path}': ignoring file" in res.stderr
+    assert "no images specified" in res.stderr
+
+
 def test_missing_image(ap51_binary, tmp_path):
     path = tmp_path / "missing.bin"
     res = run(ap51_binary, ["eth0", path])
@@ -73,6 +82,7 @@ def test_malformed_image(ap51_binary, tmp_path, data):
     path = tmp_path / "bad.bin"
     path.write_bytes(data)
     res = run(ap51_binary, ["eth0", path])
+    assert res.returncode != 0
     assert "Unsupported image" in res.stderr
 
 
