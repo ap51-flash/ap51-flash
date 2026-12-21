@@ -261,6 +261,15 @@ def test_duplicate_acks(env):
     ap51.wait_for(r"flash complete")
 
 
+def test_ping(env):
+    """ap51-flash answers ICMP echo requests for its address."""
+    fw = images.CeFirmware(["OM2P"])
+    env.start(env.image(fw.data))
+    dev = flashit_device(env, Model("OM2P", a("")), ping=True)
+    dev.finish(30)
+    check_flashed(dev, fw)
+
+
 def test_completion_timer(env):
     """Without any sign of life after flashing, a timer declares success."""
     fw = images.CeFirmware(["OM2P"], kernel_size=1000, rootfs_size=1000)
