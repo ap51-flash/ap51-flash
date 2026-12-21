@@ -361,6 +361,39 @@ def test_mr500(env):
     ap51.wait_for(r"MR500 router: flash complete")
 
 
+def test_udp_checksum_zero(env):
+    """A UDP checksum that computes to 0 is sent as 0xffff (RFC 768)."""
+    server, device, sport = "192.168.99.8", "192.168.99.9", 40000
+    img = bytearray(images.uboot_image(1024))
+
+    # choose the last word of DATA block 1 so that the ones' complement sum
+    # of the datagram is 0xffff, i.e. its checksum computes to 0
+    img[510:512] = b"\0\0"
+    length = 8 + 4 + 512
+    datagram = (
+        pk.ip(server)
+        + pk.ip(device)
+        + struct.pack("!BBH", 0, pk.IPPROTO_UDP, length)
+        + struct.pack("!HHHH", 69, sport, length, 0)
+        + pk.tftp_data(1, bytes(img[:512]))
+    )
+    img[510:512] = struct.pack("!H", pk.checksum(datagram))
+
+    ap51 = env.start(env.image(bytes(img)))
+    dev = env.device(
+        TftpClientDevice,
+        DEV_MAC,
+        device,
+        server,
+        b"\0" * 6,
+        filename="mr500.bin",
+        sport=sport,
+    )
+    dev.finish(30)
+    assert dev.flash == {"mr500.bin": bytes(img)}
+    ap51.wait_for(r"MR500 router: flash complete")
+
+
 @pytest.mark.parametrize("filename", ["ras.bin", "RAS.BIN"])
 def test_zyxel(env, filename):
     """Zyxel: the complete Zyxel image is served as ras.bin."""
