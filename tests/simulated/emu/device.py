@@ -222,7 +222,7 @@ class Device(threading.Thread):
                 lambda f: f.is_arp and f.arp_op == pk.ARPOP_REPLY and f.spa == tpa,
             )
             if frame:
-                if frame.tpa != self.ip:
+                if frame.tha != self.mac or frame.tpa != self.ip:
                     raise DeviceError(f"bad ARP reply {frame}")
                 if frame.sha != frame.src:
                     raise DeviceError("ARP sha does not match eth source")
