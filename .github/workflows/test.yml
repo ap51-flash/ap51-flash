@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
+#
+# SPDX-License-Identifier: CC0-1.0
+
+name: Test
+
+on: [push, pull_request]
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            cc: gcc
+          - name: clang
+            cc: clang
+          - name: debug
+            cc: gcc
+            cflags: "-DDEBUG"
+    name: test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    env:
+      CC: ${{ matrix.cc }}
+      CFLAGS: ${{ matrix.cflags }}
+      LDFLAGS: ${{ matrix.ldflags }}
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y binutils clang iproute2 python3-pytest
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make V=s STRIP=true
+      - name: Test
+        # root is needed for the network namespace with the veth links
+        run: sudo -E python3 -m pytest -v tests

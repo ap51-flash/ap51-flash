@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
+"""Command line handling."""
+
+import pytest
+
+from emu import images
+from emu.ap51 import run
+from emu.netns import VethPair
+
+
+def test_version(ap51_binary):
+    res = run(ap51_binary, ["-v"])
+    assert res.returncode == 0
+    assert res.stdout.startswith("ap51-flash (")
+
+
+def test_help(ap51_binary):
+    res = run(ap51_binary, ["-h"])
+    assert res.returncode == 0
+    assert "Usage:" in res.stderr
+    for desc in (
+        "uboot image",
+        "ubiquiti image",
+        "combined image",
+        "combined ext image",
+        "Zyxel image",
+    ):
+        assert f" * {desc}\n" in res.stderr
+
+
+def test_no_interface(ap51_binary):
+    res = run(ap51_binary, [])
+    assert res.returncode != 0
+    assert "no interface specified" in res.stderr
+
+
+@pytest.mark.parametrize("mac", ["00:11:22:33:44", "garbage"])
+def test_bad_mac(ap51_binary, mac):
+    res = run(ap51_binary, ["-m", mac, "eth0", "image.bin"])
+    assert res.returncode != 0
+    assert f"could not add MAC address to allowlist: {mac}" in res.stderr
+
+
+def test_no_image(ap51_binary, tmp_path):
+    link = VethPair()
+    try:
+        res = run(ap51_binary, [link.host])
+    finally:
+        link.delete()
+    assert res.returncode != 0
+    assert "no images specified" in res.stderr
+
+
+def test_missing_image(ap51_binary, tmp_path):
+    path = tmp_path / "missing.bin"
+    res = run(ap51_binary, ["eth0", path])
+    assert res.returncode != 0
+    assert f"can't open image file '{path}'" in res.stderr
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"CI00010000",  # truncated header
+        images.pad(b"CE01OM2P", 100),  # no file table
+    ],
+    ids=["ci-short", "ce-short"],
+)
+def test_malformed_image(ap51_binary, tmp_path, data):
+    path = tmp_path / "bad.bin"
+    path.write_bytes(data)
+    res = run(ap51_binary, ["eth0", path])
+    assert "Unsupported image" in res.stderr
+
+
+def test_missing_interface(ap51_binary, tmp_path):
+    path = tmp_path / "ubnt.bin"
+    path.write_bytes(images.ubnt_image(70000))
+    res = run(ap51_binary, ["doesnotexist0", path])
+    assert res.returncode != 0
+    assert "interface does not exist: doesnotexist0" in res.stderr
+
+
+def test_interface_down(ap51_binary, tmp_path):
+    path = tmp_path / "ubnt.bin"
+    path.write_bytes(images.ubnt_image(70000))
+    link = VethPair()
+    try:
+        from emu.netns import ip
+
+        ip("link", "set", "dev", link.dev, "down")
+        ip("link", "set", "dev", link.host, "down")
+        res = run(ap51_binary, [link.host, path])
+    finally:
+        link.delete()
+    assert res.returncode != 0
+    assert "is not up & running" in res.stderr
