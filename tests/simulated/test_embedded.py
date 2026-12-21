@@ -8,6 +8,7 @@ from emu.bootloaders import (
     NetconsoleDevice,
     RedBootDevice,
     TftpClientDevice,
+    UbntTftpServerDevice,
 )
 from harness import ap51 as ap51mod
 from harness import images
@@ -71,6 +72,14 @@ def test_netconsole(env, embedded):
     dev.finish(30)
     assert dev.data == embedded.uboot
     ap51.wait_for(r"AP121F: flash complete")
+
+
+def test_ubnt(env, embedded):
+    ap51 = env.start(binary=embedded.binary)
+    dev = env.device(UbntTftpServerDevice, "02:00:00:00:40:04")
+    dev.finish(40)
+    assert dev.data == images.pad(embedded.ubnt, images.round_up(len(embedded.ubnt)))
+    ap51.wait_for(r"ubiquiti: flash complete")
 
 
 def test_redboot(env, embedded):
