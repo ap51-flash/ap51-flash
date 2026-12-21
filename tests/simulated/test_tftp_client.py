@@ -278,12 +278,16 @@ def test_no_image_of_type(env):
     ap51.wait_for(r"is of type 'OM2P' that we have no image for")
 
 
-@pytest.mark.parametrize("sep", [":", "-"])
-def test_mac_allowlist(env, sep):
+@pytest.mark.parametrize(
+    "macstr",
+    ["02:00:00:00:03:01", "02-00-00-00-03-01", "2:0:0:0:3:1", "02:00:00:00:03:01\r"],
+    ids=["colon", "dash", "unpadded", "trailing-cr"],
+)
+def test_mac_allowlist(env, macstr):
     fw = images.CeFirmware(["OM2P"])
     allowed = "02:00:00:00:03:01"
     denied = "02:00:00:00:03:02"
-    ap51 = env.start(env.image(fw.data), args=["-m", allowed.replace(":", sep).upper()])
+    ap51 = env.start(env.image(fw.data), args=["-m", macstr])
     dev_ok = flashit_device(env, Model("OM2P", a("")), mac=allowed)
     dev_denied = flashit_device(env, Model("OM2P", a("")), mac=denied, arp_timeout=3)
 
