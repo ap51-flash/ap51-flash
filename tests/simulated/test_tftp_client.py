@@ -219,7 +219,7 @@ def test_packet_loss(env):
 
 
 def test_duplicate_acks(env):
-    """Duplicate ACKs must not corrupt the transfer."""
+    """Duplicate ACKs neither corrupt the transfer nor cause resends."""
     fw = images.CeFirmware(["OM2P"], kernel_size=20000, rootfs_size=30000)
     ap51 = env.start(env.image(fw.data))
     dev = flashit_device(
@@ -228,6 +228,9 @@ def test_duplicate_acks(env):
     dev.finish(60)
     check_flashed(dev, fw)
     ap51.wait_for(r"flash complete")
+    # duplicates right after a DATA block are ignored, otherwise every
+    # following block would be sent twice (Sorcerer's Apprentice syndrome)
+    assert "tftp repeat block" not in ap51.output()
 
 
 def test_completion_timer(env):
