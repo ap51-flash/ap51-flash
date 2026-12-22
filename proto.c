@@ -249,7 +249,18 @@ static void handle_arp_packet(const char *packet_buff, int packet_buff_len,
 #if defined(CLEAR_SCREEN)
 			num_nodes_flashed++;
 #endif
+			break;
 		}
+
+		/* the router may have to resolve our address again to report
+		 * the result on the netconsole
+		 */
+		if (ntohs(arphdr->ea_hdr.ar_op) != ARPOP_REQUEST)
+			break;
+
+		arp_rep_send(node->our_mac_addr, arphdr->arp_sha,
+			     load_ip_addr(arphdr->arp_tpa),
+			     load_ip_addr(arphdr->arp_spa));
 		break;
 	case NODE_STATUS_REBOOTED:
 	case NODE_STATUS_NO_FLASH:

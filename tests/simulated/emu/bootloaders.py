@@ -562,10 +562,12 @@ class NetconsoleDevice(Device):
         server_ip="192.168.1.2",
         filename="firmware.bin",
         arp_timeout=10,
+        arp_after_upload=False,
         **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
         self.arp_timeout = arp_timeout
+        self.arp_after_upload = arp_after_upload
         self.server_ip = pk.ip(server_ip)
         self.filename = filename
         self.commands = []
@@ -606,6 +608,10 @@ class NetconsoleDevice(Device):
             "our IP address is 192.168.1.1\n"
         )
         self.data = self.tftp_get(self.server_mac, self.server_ip, self.filename)
+        if self.arp_after_upload:
+            # new U-Boot versions do this whenever the environment changes, the
+            # download sets $filesize
+            self.server_mac = self.arp_resolve(self.server_ip)
         self.console("Erasing flash...\n")
         self.sleep(0.2)
         self.console("DONE!\n")
