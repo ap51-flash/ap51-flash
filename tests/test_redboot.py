@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
+"""RedBoot mode: ap51-flash drives the RedBoot telnet console."""
+
+import pytest
+
+from emu import images
+from emu.bootloaders import RedBootDevice
+
+DEV_MAC = "02:00:00:00:20:01"
+
+
+def ci_firmware(kernel_size=70000, rootfs_size=150000, seed=1):
+    kernel = images.payload(kernel_size, f"ci-kernel-{seed}")
+    rootfs = images.payload(rootfs_size, f"ci-rootfs-{seed}")
+    return kernel, rootfs, images.ci_image(kernel, rootfs)
+
+
+def expected_commands(dev_ip, ap51_ip, kernel_size, flash_8mb):
+    if flash_8mb:
+        buf, flash_addr, flash_size = "0x80041000", 0xA8030000, 0x7A0000
+    else:
+        buf, flash_addr, flash_size = "%{FREEMEMLO}", 0xBFC30000, 0x3A0000
+    kernel_fsize = images.round_up(kernel_size)
+    return [
+        "version\n",
+        f"ip_addr -l {dev_ip}/8 -h {ap51_ip}\n",
+        f"load -r -b {buf} -m tftp kernel\n",
+        "fis init\n",
+        "y\n",
+        "fis create -e 0x80041000 -r 0x80041000 vmlinux.bin.l7\n",
+        f"load -r -b {buf} -m tftp rootfs\n",
+        (
+            f"fis create -f 0x{flash_addr + kernel_fsize:08x} "
+            f"-l 0x{flash_size - kernel_fsize:08x} rootfs\n"
+        ),
+        "fconfig -d boot_script_data\n",
+        "fis load -l vmlinux.bin.l7\n",
+        "exec\n\n",
+        "y\n",
+        "reset\n",
+    ]
+
+
+@pytest.mark.parametrize("flash_8mb", [False, True], ids=["4MB", "8MB"])
+@pytest.mark.parametrize(
+    "dev_ip,ap51_ip",
+    [
+        ("192.168.1.1", "192.168.1.20"),
+        ("192.168.1.20", "192.168.1.1"),
+        ("10.0.0.5", "10.0.0.20"),
+    ],
+)
+def test_redboot(env, flash_8mb, dev_ip, ap51_ip):
+    kernel, rootfs, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(RedBootDevice, DEV_MAC, dev_ip, flash_8mb=flash_8mb)
+    dev.finish(40)
+
+    assert dev.commands == expected_commands(dev_ip, ap51_ip, len(kernel), flash_8mb)
+    # kernel and rootfs are padded to full flash pages
+    assert dev.loaded["kernel"] == images.pad(kernel, images.round_up(len(kernel)))
+    assert dev.loaded["rootfs"] == images.pad(rootfs, images.round_up(len(rootfs)))
+    assert dev.fis["vmlinux.bin.l7"][1] == dev.loaded["kernel"]
+    assert dev.fis["rootfs"][1] == dev.loaded["rootfs"]
+    assert dev.boot_script == ["fis load -l vmlinux.bin.l7", "exec"]
+
+    ap51.wait_for(r"device type 'redboot' detected")
+    for step in (
+        "setting IP address",
+        "initializing partitions",
+        "flashing kernel",
+        "flashing rootfs",
+        "setting boot_script_data",
+    ):
+        ap51.wait_for(rf"redboot: {step} \.\.\.")
+    ap51.wait_for(rf"\[{DEV_MAC}\]: redboot: flash complete")
+
+
+def test_redboot_too_large(env):
+    """The image does not fit into the 4 MiB layout; nothing is flashed."""
+    _, _, img = ci_firmware(kernel_size=0x100000, rootfs_size=0x2B0000)
+    ap51 = env.start(env.image(img))
+    dev = env.device(RedBootDevice, DEV_MAC)
+    ap51.wait_for(r"image size .* exceeds device capacity: 0x003a0000")
+    with pytest.raises(Exception, match="no data from ap51-flash"):
+        dev.finish(30)
+    assert dev.commands == ["version\n"]
+    assert not dev.loaded
+
+
+def test_redboot_concurrent(env):
+    """Two RedBoot devices at the same time."""
+    _, rootfs, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    devs = [
+        env.device(RedBootDevice, f"02:00:00:00:20:{i:02x}", f"192.168.1.{30 + i}")
+        for i in range(2)
+    ]
+    for dev in devs:
+        dev.finish(40)
+        assert dev.loaded["rootfs"].startswith(rootfs)
+    ap51.wait_for(r"redboot: flash complete", count=2)

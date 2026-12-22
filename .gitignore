@@ -13,3 +13,6 @@
 /npcap-sdk/
 /WpdPack/
 /test.img
+
+__pycache__/
+/.pytest_cache/
