@@ -72,6 +72,11 @@ class Bench:
             pytest.fail(f"QEMU did not power off within {self.timeout}s")
         assert self.qemu.returncode == 0
 
+    def wait_no_image(self, desc):
+        self.wait_ap51(rf"is of type '{desc}' that we have no image for")
+        # nothing must follow
+        time.sleep(2)
+
     def stop_qemu(self):
         if self.qemu and self.qemu.poll() is None:
             self.qemu.kill()

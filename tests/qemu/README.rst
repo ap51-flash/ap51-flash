@@ -16,6 +16,8 @@ file                    boot loader  what is tested
 ======================= ============ =========================================
 ``test_flashit.py``     U-Boot       ``flashit`` with CE images, as on devices
                                      from Open Mesh, Plasma Cloud and Datto
+``test_tftp_server.py`` U-Boot       TFTP upload to the boot loader, as on
+                                     Ubiquiti devices
 ``test_netconsole.py``  U-Boot       network console, as on the Alfa Network
                                      AP121F
 ``test_redboot.py``     RedBoot      telnet console with CI images, for flashes
@@ -140,6 +142,7 @@ The patches add:
 * the variable ``arp_target_mac_addr``: target hardware address of ARP
   requests. Some boot loaders send their model name there and ap51-flash uses it
   to detect the device.
+* the variable ``tftpsrcp`` for the TFTP server: port for its answers
 
 U-Boot itself is in the first flash bank of QEMU. The test writes the second
 one before the start:
@@ -168,6 +171,18 @@ the flash. ``datachk`` then checks the flash, and QEMU is powered off.
 * Without a readable key block, unsigned images are accepted.
 
 See `Keys and signatures`_ for the tool which creates both.
+
+TFTP server
+-----------
+
+U-Boot has the IP address of the Ubiquiti recovery mode. It finds no valid
+firmware and runs ``tftpsrv``, and ap51-flash uploads the image. U-Boot writes
+it to the flash as it is and resets. A real Ubiquiti boot loader would unpack
+it. The test images only have the magic of a Ubiquiti image.
+
+After the reset, U-Boot checks the CRC32 of the firmware. Then it waits 11
+seconds and sends an ARP request, like a booted firmware. ap51-flash reports
+the end of the flashing when it gets an ARP packet after 10 seconds of silence.
 
 Network console
 ---------------
