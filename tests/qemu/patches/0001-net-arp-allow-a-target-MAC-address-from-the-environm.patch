@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 18:21:56 +0100
+Subject: [PATCH] net: arp: allow a target MAC address from the environment
+
+Some vendor boot loaders put a model string into the target hardware
+address of their ARP requests. Flashing tools like ap51-flash use it to
+detect the device and the image to serve.
+
+With CONFIG_NET_ARP_TARGET_MAC_ENV, ARP requests use the environment
+variable arp_target_mac_addr as target hardware address. Without the
+variable, the address stays 00:00:00:00:00:00.
+---
+ net/Kconfig |  8 ++++++++
+ net/arp.c   | 20 +++++++++++++++++++-
+ 2 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/net/Kconfig b/net/Kconfig
+index 386376ce..9f341bc8 100644
+--- a/net/Kconfig
++++ b/net/Kconfig
+@@ -45,6 +45,14 @@ config ARP_TIMEOUT
+ 	int "Milliseconds before trying ARP again"
+ 	default 5000
+ 
++config NET_ARP_TARGET_MAC_ENV
++	bool "Take the target MAC address of ARP requests from the environment"
++	help
++	  Use the environment variable arp_target_mac_addr as target hardware
++	  address of ARP requests, instead of 00:00:00:00:00:00. Some vendor
++	  boot loaders store a model string there. Flashing tools use it to
++	  identify the device.
++
+ config NET_RETRY_COUNT
+ 	int "Number of timeouts before giving up"
+ 	default 5
+diff --git a/net/arp.c b/net/arp.c
+index 4801dca6..0572a9b9 100644
+--- a/net/arp.c
++++ b/net/arp.c
+@@ -67,8 +67,25 @@ void arp_raw_request(struct in_addr source_ip, const uchar *target_ethaddr,
+ 	net_send_packet(arp_tx_packet, eth_hdr_size + ARP_HDR_SIZE);
+ }
+ 
++static const uchar *arp_target_ethaddr(uchar *buf)
++{
++	const char *addr;
++
++	if (!IS_ENABLED(CONFIG_NET_ARP_TARGET_MAC_ENV))
++		return net_null_ethaddr;
++
++	addr = env_get("arp_target_mac_addr");
++	if (!addr)
++		return net_null_ethaddr;
++
++	string_to_enetaddr(addr, buf);
++	return buf;
++}
++
+ void arp_request(void)
+ {
++	uchar target_ethaddr[ARP_HLEN];
++
+ 	if ((net_arp_wait_packet_ip.s_addr & net_netmask.s_addr) !=
+ 	    (net_ip.s_addr & net_netmask.s_addr)) {
+ 		if (net_gateway.s_addr == 0) {
+@@ -81,7 +98,8 @@ void arp_request(void)
+ 		net_arp_wait_reply_ip = net_arp_wait_packet_ip;
+ 	}
+ 
+-	arp_raw_request(net_ip, net_null_ethaddr, net_arp_wait_reply_ip);
++	arp_raw_request(net_ip, arp_target_ethaddr(target_ethaddr),
++			net_arp_wait_reply_ip);
+ }
+ 
+ int arp_timeout_check(void)
