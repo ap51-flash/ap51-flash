@@ -19,6 +19,10 @@ jobs:
           - name: debug
             cc: gcc
             cflags: "-DDEBUG"
+          - name: asan-ubsan
+            cc: clang
+            cflags: "-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+            ldflags: "-fsanitize=address,undefined"
     name: test (${{ matrix.name }})
     runs-on: ubuntu-latest
     env:
