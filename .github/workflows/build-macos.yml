@@ -4,7 +4,15 @@
 
 name: Build MacOS
 
-on: [push, pull_request]
+# macOS runners are scarce, avoid duplicated and outdated jobs
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   run:
