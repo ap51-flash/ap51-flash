@@ -16,6 +16,8 @@ file                    boot loader  what is tested
 ======================= ============ =========================================
 ``test_flashit.py``     U-Boot       ``flashit`` with CE images, as on devices
                                      from Open Mesh, Plasma Cloud and Datto
+``test_tftp_client.py`` U-Boot       TFTP download of a single file, as on the
+                                     Zyxel NBG6817 and the Open Mesh MR500
 ``test_tftp_server.py`` U-Boot       TFTP upload to the boot loader, as on
                                      Ubiquiti devices
 ``test_netconsole.py``  U-Boot       network console, as on the Alfa Network
@@ -171,6 +173,17 @@ the flash. ``datachk`` then checks the flash, and QEMU is powered off.
 * Without a readable key block, unsigned images are accepted.
 
 See `Keys and signatures`_ for the tool which creates both.
+
+TFTP client
+-----------
+
+U-Boot finds no valid firmware and downloads a single file: ``ras.bin`` like
+the Zyxel NBG6817 or ``mr500.bin`` like the Open Mesh MR500. It writes the file
+to the flash as it is and resets. A real Zyxel boot loader would check and
+split the file. After the reset, U-Boot checks the CRC32 of the firmware.
+
+ap51-flash reports the end of the flashing when it gets an ARP packet of the
+device, or after an estimated time. ``test_timer`` sends no ARP packet.
 
 TFTP server
 -----------
