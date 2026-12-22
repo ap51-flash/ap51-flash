@@ -16,6 +16,8 @@ file                    boot loader  what is tested
 ======================= ============ =========================================
 ``test_flashit.py``     U-Boot       ``flashit`` with CE images, as on devices
                                      from Open Mesh, Plasma Cloud and Datto
+``test_netconsole.py``  U-Boot       network console, as on the Alfa Network
+                                     AP121F
 ``test_redboot.py``     RedBoot      telnet console with CI images, for flashes
                                      with 4 MB and 8 MB
 ======================= ============ =========================================
@@ -166,6 +168,17 @@ the flash. ``datachk`` then checks the flash, and QEMU is powered off.
 * Without a readable key block, unsigned images are accepted.
 
 See `Keys and signatures`_ for the tool which creates both.
+
+Network console
+---------------
+
+U-Boot has the MAC address, the IP addresses and the upgrade script ``fw_upg``
+of the Alfa Network AP121F. Only the flash address differs. The button is not
+emulated: U-Boot starts the network console when it finds no valid firmware.
+
+ap51-flash starts ``fw_upg`` over the network console and serves a uImage.
+After the reset, U-Boot checks the checksums of the firmware and QEMU is
+powered off. The firmware is not started.
 
 RedBoot tests
 =============

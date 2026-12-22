@@ -11,6 +11,8 @@ import urllib.request
 import zlib
 from pathlib import Path
 
+import pytest
+
 from bootloader import HERE, cached_build, fingerprint, log, run
 
 UBOOT_URL = "https://source.denx.de/u-boot/u-boot.git"
@@ -27,6 +29,10 @@ ERASE_SIZE = 256 * 1024
 ENV_OFFSET = 0
 ENV_SIZE = 0x40000
 FIRMWARE_OFFSET = 0x80000
+FIRMWARE_ADDR = f"{0x04000000 + FIRMWARE_OFFSET:#x}"
+
+# printed by the boot scripts of the tests without flashit
+BOOT_OK = "test: firmware is valid"
 
 
 def latest_uboot_version():
@@ -152,6 +158,10 @@ def payload(size, seed):
     return bytes(out[:size])
 
 
+def broken_firmware():
+    return FIRMWARE_OFFSET, payload(4 * ERASE_SIZE, "old firmware")
+
+
 def env_image(build, overrides):
     """Environment in the flash format: CRC32, then NUL separated variables."""
     env = {}
@@ -200,3 +210,27 @@ class UBoot:
     def flash(self):
         self.bench.stop_qemu()
         return self.flash_path.read_bytes()
+
+    def check_flashed(self, before, firmware):
+        """U-Boot must have written the firmware and nothing else"""
+        console = self.bench.console()
+        after = self.flash()
+        if f"\n{BOOT_OK}" not in console:
+            pytest.fail("U-Boot found no valid firmware after the reset")
+
+        # no assert on the data, pytest would print the difference
+        end = FIRMWARE_OFFSET + len(firmware)
+        if after[FIRMWARE_OFFSET:end] != firmware:
+            pytest.fail("firmware not in flash")
+        erase_end = -(-end // ERASE_SIZE) * ERASE_SIZE
+        if after[end:erase_end].count(0xFF) != erase_end - end:
+            pytest.fail("last erase block was not erased")
+        if (
+            after[:FIRMWARE_OFFSET] != before[:FIRMWARE_OFFSET]
+            or after[erase_end:] != before[erase_end:]
+        ):
+            pytest.fail("flash outside of the firmware was changed")
+
+    def check_untouched(self, before):
+        if self.flash() != before:
+            pytest.fail("flash was written")
