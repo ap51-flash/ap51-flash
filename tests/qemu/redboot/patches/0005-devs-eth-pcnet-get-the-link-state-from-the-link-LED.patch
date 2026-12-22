@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 23:07:03 +0100
+Subject: [PATCH 5/5] devs/eth/pcnet: get the link state from the link LED
+
+QEMU doesn't emulate the PHY. The driver always saw a missing link and never
+sent a packet.
+---
+ packages/devs/eth/amd/pcnet/v3_0/src/amd_pcnet.h | 3 +++
+ packages/devs/eth/amd/pcnet/v3_0/src/if_pcnet.c  | 5 +++--
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/packages/devs/eth/amd/pcnet/v3_0/src/amd_pcnet.h b/packages/devs/eth/amd/pcnet/v3_0/src/amd_pcnet.h
+index a78a224..725fa01 100644
+--- a/packages/devs/eth/amd/pcnet/v3_0/src/amd_pcnet.h
++++ b/packages/devs/eth/amd/pcnet/v3_0/src/amd_pcnet.h
+@@ -176,6 +176,9 @@
+ #define PCNET_CSR_ID_HI   89
+ 
+ 
++#define PCNET_BCR_LED0           (PCNET_BCR_FLAG | 4)
++#define PCNET_BCR_LED0_LEDOUT    0x8000
++
+ #define PCNET_CSR_CSCR_ERR       0x8000
+ #define PCNET_CSR_CSCR_RES       0x4000
+ #define PCNET_CSR_CSCR_CERR      0x2000
+diff --git a/packages/devs/eth/amd/pcnet/v3_0/src/if_pcnet.c b/packages/devs/eth/amd/pcnet/v3_0/src/if_pcnet.c
+index 64bf40a..e220e78 100644
+--- a/packages/devs/eth/amd/pcnet/v3_0/src/if_pcnet.c
++++ b/packages/devs/eth/amd/pcnet/v3_0/src/if_pcnet.c
+@@ -898,8 +898,9 @@ pcnet_can_send(struct eth_drv_sc *sc)
+ 
+     DEBUG_FUNCTION();
+ 
+-    stat = get_reg(sc, PCNET_ANR_PHYSTAT);
+-    if ((stat & PCNET_ANR_PHYSTAT_LINK) == 0) {
++    // QEMU doesn't emulate the PHY, but the link LED
++    stat = get_reg(sc, PCNET_BCR_LED0);
++    if ((stat & PCNET_BCR_LED0_LEDOUT) == 0) {
+         return 0;                       // Link not connected
+     }
+ 

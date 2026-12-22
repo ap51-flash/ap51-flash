@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
+#
+# RedBoot for ap51-flash, applied on top of the malta_mips32_4kc defaults
+
+cdl_component CYG_HAL_STARTUP { user_value ROM };
+cdl_option CYGSEM_HAL_ROM_MONITOR { user_value 1 };
+cdl_option CYGSEM_HAL_USE_ROM_MONITOR { user_value 0 0 };
+cdl_option CYGDBG_HAL_COMMON_INTERRUPTS_SAVE_MINIMUM_CONTEXT { user_value 0 };
+cdl_option CYGDBG_HAL_COMMON_CONTEXT_SAVE_MINIMUM { user_value 0 };
+cdl_option CYGNUM_HAL_COMMON_INTERRUPTS_STACK_SIZE { user_value 4096 };
+cdl_component CYGBLD_BUILD_REDBOOT { user_value 1 };
+
+# the ROM image and the first flash partition of the Atheros boards
+cdl_option CYGBLD_REDBOOT_MIN_IMAGE_SIZE { user_value 0x30000 };
+cdl_option CYGSEM_REDBOOT_FIS_LZMA { user_value 1 };
+cdl_option CYGNUM_REDBOOT_BOOT_SCRIPT_DEFAULT_TIMEOUT { user_value 2 };
+
+# only slows down the boot
+cdl_component CYGPKG_REDBOOT_DISK { user_value 0 };
+
+# static address: RedBoot announces it with gratuitous ARP requests
+cdl_component CYGDAT_REDBOOT_DEFAULT_IP_ADDR { user_value 1 "192, 168, 1, 1" };
+cdl_option CYGSEM_REDBOOT_DEFAULT_NO_BOOTP { user_value 1 };
+
+cdl_option CYGBLD_GLOBAL_COMMAND_PREFIX { user_value mips-linux-gnu };
+cdl_option CYGBLD_GLOBAL_CFLAGS { user_value "-EL -mips32 -msoft-float -mno-abicalls -fno-pic -fno-pie -no-pie -G0 -Os -std=gnu89 -Ulinux -Uunix -fcommon -fno-stack-protector -fno-strict-aliasing -fno-builtin -fno-delete-null-pointer-checks -fwrapv -ffunction-sections -fdata-sections -fno-exceptions -fno-asynchronous-unwind-tables -w" };
+cdl_option CYGBLD_GLOBAL_LDFLAGS { user_value "-EL -mips32 -msoft-float -mno-abicalls -fno-pic -no-pie -nostdlib -Wl,--gc-sections -Wl,-static" };

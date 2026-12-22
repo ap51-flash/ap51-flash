@@ -16,6 +16,8 @@ file                    boot loader  what is tested
 ======================= ============ =========================================
 ``test_flashit.py``     U-Boot       ``flashit`` with CE images, as on devices
                                      from Open Mesh, Plasma Cloud and Datto
+``test_redboot.py``     RedBoot      telnet console with CI images, for flashes
+                                     with 4 MB and 8 MB
 ======================= ============ =========================================
 
 Requirements
@@ -42,6 +44,19 @@ On Debian or Ubuntu::
 
   apt install build-essential iproute2 python3-pytest qemu-system-arm git \
       bison flex libssl-dev gcc-aarch64-linux-gnu python3-cryptography
+
+RedBoot
+-------
+
+* ``qemu-system-mipsel``
+* a MIPS cross compiler with C++ support
+* ``patch`` and ``tcl``
+* the 32 bit ``libstdc++`` for x86, for the prebuilt ``ecosconfig``
+
+On Debian or Ubuntu::
+
+  apt install build-essential iproute2 python3-pytest qemu-system-mips \
+      g++-mips-linux-gnu patch tcl lib32stdc++6
 
 Running
 =======
@@ -78,7 +93,8 @@ Environment variables:
   ap51-flash binary to test. Default: build the one of this repository.
 
 ``CROSS_COMPILE``
-  prefix of another cross compiler. The default is ``aarch64-linux-gnu-``.
+  prefix of another cross compiler. The default is ``aarch64-linux-gnu-`` for
+  U-Boot and ``mips-linux-gnu-`` for RedBoot.
 
 The finished boot loaders are in ``boot-loaders/`` of the work directory. They
 are only built again when their version, patches or configuration changed.
@@ -101,7 +117,8 @@ It contains:
   image given to ap51-flash
 
 ``flash.img``
-  content of the flash after the test
+  content of the flash after the test. For RedBoot with a 4 MB flash, this is
+  ``flash-cfi.img``.
 
 ``net.pcap``
   network traffic
@@ -149,6 +166,34 @@ the flash. ``datachk`` then checks the flash, and QEMU is powered off.
 * Without a readable key block, unsigned images are accepted.
 
 See `Keys and signatures`_ for the tool which creates both.
+
+RedBoot tests
+=============
+
+``redboot.py`` downloads eCos 3.0 and the configuration tool ``ecosconfig``, a
+prebuilt program from eCosCentric. Both are checked against a SHA-256 checksum.
+RedBoot is built for the MIPS Malta board of QEMU with ``redboot/redboot.ecm``.
+
+The patches in ``redboot/patches/`` make eCos build with a current GCC. They
+add support for the devices of QEMU and the features of the Atheros RedBoot
+versions which ap51-flash needs, e.g. ``fis load -l``.
+
+ap51-flash uses the telnet console of RedBoot to load and flash a CI image, and
+to set the boot script. After the reset, RedBoot runs this script and starts
+the new kernel. The kernel (``redboot/kernel.c``) checks itself and prints the
+result on the console.
+
+RedBoot always starts from the CFI flash of the board. ap51-flash uses
+different flash addresses for 4 MB and 8 MB, so the firmware is stored in
+different places:
+
+==== ============== ==========================================================
+size address        storage
+==== ============== ==========================================================
+4 MB ``0xbfc00000`` CFI flash of the board
+8 MB ``0xa8000000`` RAM of the board, as QEMU has no larger flash for it. A
+                    file backs the RAM, so it survives the reset.
+==== ============== ==========================================================
 
 Keys and signatures
 ===================
