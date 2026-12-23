@@ -4,8 +4,8 @@
 
 import pytest
 
-from emu import images
 from emu.bootloaders import UbntTftpServerDevice
+from harness import images
 
 DEV_MAC = "02:00:00:00:10:01"
 

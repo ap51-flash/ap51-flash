@@ -4,9 +4,9 @@
 
 import pytest
 
-from emu import images
-from emu.ap51 import run
-from emu.netns import VethPair
+from harness import images
+from harness.ap51 import run
+from harness.netns import VethPair
 
 
 def test_version(ap51_binary):
@@ -87,7 +87,7 @@ def test_interface_down(ap51_binary, tmp_path):
     path.write_bytes(images.ubnt_image(70000))
     link = VethPair()
     try:
-        from emu.netns import ip
+        from harness.netns import ip
 
         ip("link", "set", "dev", link.dev, "down")
         ip("link", "set", "dev", link.host, "down")
