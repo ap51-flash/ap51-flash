@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
+#
+# SPDX-License-Identifier: CC0-1.0
+
+name: Test QEMU
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [flashit, netconsole, redboot, tftp_client, tftp_server]
+        include:
+          - packages: >-
+              qemu-system-arm gcc-aarch64-linux-gnu bison flex libssl-dev
+              python3-cryptography
+          - mode: redboot
+            packages: >-
+              qemu-system-mips g++-mips-linux-gnu patch tcl lib32stdc++6
+    name: qemu (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    # QEMU 8.2 of Ubuntu 24.04 can't emulate the flash for U-Boot
+    container:
+      image: debian:trixie
+      # for the network namespace and the tap device
+      options: --privileged
+    timeout-minutes: 30
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential \
+              ca-certificates clang git iproute2 python3-pytest zstd \
+              ${{ matrix.packages }}
+      - uses: actions/checkout@v7
+      - name: Build ap51-flash
+        run: make V=s STRIP=true
+        env:
+          CC: clang
+          CFLAGS: "-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          LDFLAGS: "-fsanitize=address,undefined"
+      - name: Restore boot loader
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: tests/qemu/work/boot-loaders
+          key: boot-loader-${{ matrix.mode }}-${{ hashFiles('tests/qemu/patches/*.patch', 'tests/qemu/redboot/**', 'tests/qemu/*.config', 'tests/qemu/uboot.py', 'tests/qemu/redboot.py') }}
+      - name: Build boot loader
+        run: python3 -m pytest tests/qemu/test_${{ matrix.mode }}.py --build-only
+      - name: Save boot loader
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: tests/qemu/work/boot-loaders
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Test
+        run: python3 -m pytest -v tests/qemu/test_${{ matrix.mode }}.py
+        env:
+          AP51_FLASH: ap51-flash
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-${{ matrix.mode }}
+          path: |
+            tests/qemu/work/runs/**/*.log
+            tests/qemu/work/runs/**/*.pcap
+            tests/qemu/work/redboot/build-redboot/build.log
+          if-no-files-found: ignore
