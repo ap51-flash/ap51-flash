@@ -24,7 +24,7 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y mxe-i686-w64-mingw32.static-gcc mxe-i686-w64-mingw32.static-winpcap
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - name: Test
         run: |
           dd if=/dev/urandom of=test.img count=10000 bs=1024

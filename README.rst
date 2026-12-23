@@ -9,8 +9,10 @@ ap51-flash
    :target: https://scan.coverity.com/projects/ap51-flash-ap51-flash
 .. image:: https://img.shields.io/readthedocs/ap51-flash.svg
    :target: https://ap51-flash.readthedocs.io/
-.. image:: https://img.shields.io/travis/ap51-flash/ap51-flash/master.svg
-   :target: https://travis-ci.org/ap51-flash/ap51-flash
+.. image:: https://github.com/ap51-flash/ap51-flash/actions/workflows/build-linux.yml/badge.svg?branch=main
+   :target: https://github.com/ap51-flash/ap51-flash/actions/workflows/build-linux.yml?query=branch%3Amain
+.. image:: https://github.com/ap51-flash/ap51-flash/actions/workflows/test.yml/badge.svg?branch=main
+   :target: https://github.com/ap51-flash/ap51-flash/actions/workflows/test.yml?query=branch%3Amain
 
 firmware flasher for ethernet connected routers and access points
 
