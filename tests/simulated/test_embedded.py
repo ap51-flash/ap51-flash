@@ -4,13 +4,13 @@
 
 import pytest
 
-from emu import ap51 as ap51mod
-from emu import images
 from emu.bootloaders import (
     NetconsoleDevice,
     RedBootDevice,
     TftpClientDevice,
 )
+from harness import ap51 as ap51mod
+from harness import images
 
 
 def test_version(embedded):

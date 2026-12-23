@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 import pytest
 
-from emu import images
 from emu.bootloaders import TftpClientDevice
+from harness import images
 
 OM_SERVER = "192.168.100.8"
 OM_DEVICE = "192.168.100.9"

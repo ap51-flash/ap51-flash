@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
+
+# all local modules are sorted as first-party, independent of the cwd
+src = [".", "simulated", "qemu"]

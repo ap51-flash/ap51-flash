@@ -4,8 +4,8 @@
 
 import pytest
 
-from emu import images
 from emu.bootloaders import AP121F_MAC, NetconsoleDevice
+from harness import images
 
 
 @pytest.mark.parametrize("filename", ["firmware.bin", "mr500.bin"])

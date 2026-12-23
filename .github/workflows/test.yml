@@ -35,4 +35,4 @@ jobs:
         run: make V=s STRIP=true
       - name: Test
         # root is needed for the network namespace with the veth links
-        run: sudo -E python3 -m pytest -v tests
+        run: sudo -E python3 -m pytest -v tests/simulated

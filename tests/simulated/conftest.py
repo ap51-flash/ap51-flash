@@ -4,16 +4,19 @@
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
-from emu import images
-from emu.ap51 import Ap51Flash
-from emu.netns import VethPair, enter_private_netns
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-ROOT = Path(__file__).resolve().parent.parent
+from harness import images
+from harness.ap51 import Ap51Flash
+from harness.netns import VethPair, enter_private_netns
+
+ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ["*.c", "*.h", "Makefile", "embed_image.mk"]
 
 
