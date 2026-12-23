@@ -24,7 +24,7 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y curl unzip mxe-i686-w64-mingw32.static-gcc mxe-i686-w64-mingw32.static-pkgconf
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - name: Get WinPCAP
         run: |
           curl https://npcap.com/dist/npcap-sdk-1.12.zip -o npcap-sdk-1.12.zip

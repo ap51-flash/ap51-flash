@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y binutils clang iproute2 python3-pytest
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build
         run: make V=s STRIP=true
       - name: Test
