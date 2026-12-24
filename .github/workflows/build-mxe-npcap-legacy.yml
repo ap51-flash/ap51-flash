@@ -6,6 +6,9 @@ name: Build MXE Npcap WinPcap mode
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   run:
     runs-on: ubuntu-latest
