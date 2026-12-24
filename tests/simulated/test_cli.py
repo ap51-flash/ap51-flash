@@ -114,6 +114,18 @@ def test_malformed_image(ap51_binary, tmp_path, data):
     assert "Unsupported image" in res.stderr
 
 
+@pytest.mark.parametrize("size", [2 << 30, (4 << 30) + (1 << 20)], ids=["2G", "4G+1M"])
+def test_too_large_image(ap51_binary, tmp_path, size):
+    path = tmp_path / "large.bin"
+    with path.open("wb") as f:
+        f.write(b"UBNT")
+        f.truncate(size)  # sparse, needs no disk space
+    res = run(ap51_binary, ["eth0", path])
+    assert res.returncode != 0
+    assert f"Image '{path}' is too large to process" in res.stderr
+    assert "no images specified" in res.stderr
+
+
 def test_missing_interface(ap51_binary, tmp_path):
     path = tmp_path / "ubnt.bin"
     path.write_bytes(images.ubnt_image(70000))
