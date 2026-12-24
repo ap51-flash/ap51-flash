@@ -89,6 +89,7 @@ def ce_header(name, size):
     [
         b"CI00010000",  # truncated header
         images.pad(b"CI0001000000010000", 64 * 1024),  # sizes beyond file
+        images.pad(b"CI00001000zzzzzzzz", 200000),  # rootfs size is no number
         images.pad(b"CE01OM2P", 100),  # no file table
         # files beyond the image
         images.pad(ce_header("fwupgrade.cfg", 0xFFFFFFFF), 64 * 1024 + 100),
@@ -98,6 +99,7 @@ def ce_header(name, size):
     ids=[
         "ci-short",
         "ci-oversize",
+        "ci-bad-size",
         "ce-short",
         "ce-cfg-oversize",
         "ce-kernel-oversize",
