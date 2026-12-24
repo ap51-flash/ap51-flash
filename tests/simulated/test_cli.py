@@ -3,6 +3,7 @@
 """Command line handling."""
 
 import socket
+import struct
 
 import pytest
 
@@ -70,6 +71,14 @@ def test_missing_image(ap51_binary, tmp_path):
     assert f"can't open image file '{path}'" in res.stderr
 
 
+def zyxel_wrapped_sizes():
+    """The 32 bit sum of the header sizes wraps to the size of the file."""
+    data = bytearray(images.zyxel_image(b"k" * 1000, b"r" * 1000))
+    struct.pack_into("!I", data, 4, 0xFFFFFF00)  # rootfs size
+    struct.pack_into("!I", data, 112, 0x100 + 2000)  # kernel size
+    return bytes(data)
+
+
 def ce_header(name, size):
     """CE header with one file, which can claim any size."""
     return f"CE01{'OM2P':<32}01{name:<32}{size:08x}{'0' * 32}".encode()
@@ -84,6 +93,7 @@ def ce_header(name, size):
         # files beyond the image
         images.pad(ce_header("fwupgrade.cfg", 0xFFFFFFFF), 64 * 1024 + 100),
         images.pad(ce_header("kernel", 101), 64 * 1024 + 100),
+        zyxel_wrapped_sizes(),
     ],
     ids=[
         "ci-short",
@@ -91,6 +101,7 @@ def ce_header(name, size):
         "ce-short",
         "ce-cfg-oversize",
         "ce-kernel-oversize",
+        "zyxel-wrapped-sizes",
     ],
 )
 def test_malformed_image(ap51_binary, tmp_path, data):
