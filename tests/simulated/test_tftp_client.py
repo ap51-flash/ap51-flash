@@ -132,7 +132,10 @@ def test_cfg_checksums(env, checksums):
 def test_cfg_crlf(env):
     """fwupgrade.cfg with DOS line endings."""
     fw = images.CeFirmware(["OM2P"], crlf=True)
-    ap51 = env.start(env.image(fw.data))
+    # without a usable fwupgrade.cfg, ap51-flash also waits for this file
+    other = ("other", images.payload(5000, "other"))
+    data = images.ce_image(fw.models, [*fw.entries, other])
+    ap51 = env.start(env.image(data))
     dev = flashit_device(env, Model("OM2P", a("")))
     dev.finish(30)
     check_flashed(dev, fw)
