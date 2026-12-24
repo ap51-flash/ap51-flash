@@ -70,14 +70,28 @@ def test_missing_image(ap51_binary, tmp_path):
     assert f"can't open image file '{path}'" in res.stderr
 
 
+def ce_header(name, size):
+    """CE header with one file, which can claim any size."""
+    return f"CE01{'OM2P':<32}01{name:<32}{size:08x}{'0' * 32}".encode()
+
+
 @pytest.mark.parametrize(
     "data",
     [
         b"CI00010000",  # truncated header
         images.pad(b"CI0001000000010000", 64 * 1024),  # sizes beyond file
         images.pad(b"CE01OM2P", 100),  # no file table
+        # files beyond the image
+        images.pad(ce_header("fwupgrade.cfg", 0xFFFFFFFF), 64 * 1024 + 100),
+        images.pad(ce_header("kernel", 101), 64 * 1024 + 100),
     ],
-    ids=["ci-short", "ci-oversize", "ce-short"],
+    ids=[
+        "ci-short",
+        "ci-oversize",
+        "ce-short",
+        "ce-cfg-oversize",
+        "ce-kernel-oversize",
+    ],
 )
 def test_malformed_image(ap51_binary, tmp_path, data):
     path = tmp_path / "bad.bin"
