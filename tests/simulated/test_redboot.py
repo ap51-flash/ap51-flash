@@ -148,3 +148,22 @@ def test_redboot_tcp_options(env):
         "192.168.1.1", "192.168.1.20", len(kernel), True
     )
     ap51.wait_for(r"redboot: flash complete")
+
+
+class EarlySynAck(RedBootDevice):
+    """Still retransmits the SYN+ACK for a previous run of ap51-flash."""
+
+    def script(self):
+        self.peer = (pk.mac("00:ba:be:ca:ff:00"), pk.ip("192.168.1.20"), 13337)
+        self.send_arp(pk.ARPOP_REQUEST, self.ip, spa=self.ip)
+        self._tcp(pk.TCP_SYN | pk.TCP_ACK)
+        super().script()
+
+
+def test_redboot_early_syn_ack(env):
+    """A SYN+ACK before the SYN of ap51-flash is ignored."""
+    _, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(EarlySynAck, DEV_MAC)
+    dev.finish(40)
+    ap51.wait_for(r"redboot: flash complete")
