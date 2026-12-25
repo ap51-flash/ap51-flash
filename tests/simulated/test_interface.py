@@ -2,12 +2,21 @@
 # SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
 """Handling of the network interface."""
 
+import json
+import signal
 import socket
 import subprocess
+
+import pytest
 
 from harness import images
 from harness.ap51 import run
 from harness.netns import VethPair, ip
+
+
+def link_info(name):
+    out = subprocess.check_output(["ip", "-d", "-j", "link", "show", "dev", name])
+    return json.loads(out)[0]
 
 
 def test_list_strips_control_characters(ap51_binary):
@@ -38,3 +47,28 @@ def test_number_out_of_range(ap51_binary, tmp_path):
         link.delete()
     assert res.returncode != 0
     assert f"interface does not exist: {number}" in res.stderr
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_promisc_restored(env, before):
+    """Promiscuous mode is only changed while ap51-flash runs."""
+    name = env.link.host
+    if before:
+        ip("link", "set", "dev", name, "promisc", "on")
+
+    env.start(env.image(images.ubnt_image(70000)))
+    assert link_info(name)["promiscuity"] > 0
+
+    env.ap51.stop()
+    assert (link_info(name)["promiscuity"] > 0) == before
+
+
+def test_promisc_killed(env):
+    """Promiscuous mode doesn't stay enabled without a clean exit."""
+    env.expect_exit_code = -signal.SIGKILL
+    env.start(env.image(images.ubnt_image(70000)))
+    assert link_info(env.link.host)["promiscuity"] > 0
+
+    env.ap51.proc.kill()
+    env.ap51.proc.wait(10)
+    assert link_info(env.link.host)["promiscuity"] == 0
