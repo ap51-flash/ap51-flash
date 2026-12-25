@@ -89,6 +89,17 @@ def test_redboot_too_large(env):
     assert not dev.loaded
 
 
+def test_redboot_closes_image(env):
+    """The image doesn't stay open after the flash."""
+    _, _, img = ci_firmware()
+    path = env.image(img)
+    ap51 = env.start(path)
+    dev = env.device(RedBootDevice, DEV_MAC)
+    dev.finish(40)
+    ap51.wait_for(r"redboot: flash complete")
+    assert ap51.count_open(path) == 0
+
+
 def test_redboot_concurrent(env):
     """Two RedBoot devices at the same time."""
     _, rootfs, img = ci_firmware()
