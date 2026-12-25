@@ -140,6 +140,50 @@ def test_redboot_acked_command_not_resent(env):
     check_load_failed(dev, "kernel")
 
 
+def test_redboot_unreachable_kernel(env):
+    """Nothing is flashed when RedBoot never requested the kernel."""
+    _, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(RedBootDevice, DEV_MAC, unreachable="kernel")
+    check_load_failed(dev, "kernel")
+    assert not dev.fis
+    ap51.wait_for(r"Error transferring kernel")
+
+
+class SplitOutput(RedBootDevice):
+    """Splits the output of ip_addr into two segments.
+
+    ap51-flash sends its next command after the first one.
+    """
+
+    next_cmd = None
+
+    def write(self, text):
+        if not text.startswith("IP: "):
+            super().write(text)
+            return
+        first, second = text.split("\n", 1)
+        super().write(first)
+        self.next_cmd = super().read()
+        super().write("\n" + second)
+
+    def read(self, timeout=5):
+        cmd, self.next_cmd = self.next_cmd, None
+        return cmd or super().read(timeout)
+
+
+def test_redboot_split_output(env):
+    """The rest of the previous output is not the result of the load."""
+    kernel, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(SplitOutput, DEV_MAC)
+    dev.finish(40)
+    assert dev.commands == expected_commands(
+        "192.168.1.1", "192.168.1.20", len(kernel), False
+    )
+    ap51.wait_for(r"redboot: flash complete")
+
+
 def test_redboot_concurrent(env):
     """Two RedBoot devices at the same time."""
     _, rootfs, img = ci_firmware()
