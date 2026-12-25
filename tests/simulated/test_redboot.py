@@ -123,3 +123,28 @@ def test_redboot_bogus_data_offset(env):
         "192.168.1.1", "192.168.1.20", len(kernel), False
     )
     ap51.wait_for(r"redboot: flash complete")
+
+
+class TcpTimestamps(RedBootDevice):
+    """Sends its output with the TCP timestamp option."""
+
+    def _tcp(self, flags, payload=b"", **kw):
+        if payload:
+            # NOP, NOP, timestamp
+            kw["options"] = bytes.fromhex("0101080a0000000100000000")
+        super()._tcp(flags, payload, **kw)
+
+
+def test_redboot_tcp_options(env):
+    """TCP options are not taken as telnet text.
+
+    Otherwise, the 8 MiB flash is not found in the version output.
+    """
+    kernel, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(TcpTimestamps, DEV_MAC, flash_8mb=True)
+    dev.finish(40)
+    assert dev.commands == expected_commands(
+        "192.168.1.1", "192.168.1.20", len(kernel), True
+    )
+    ap51.wait_for(r"redboot: flash complete")
