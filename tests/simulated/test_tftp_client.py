@@ -2,10 +2,12 @@
 # SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
 """TFTP client mode: the boot loader downloads the firmware (flashit)."""
 
+import struct
 from dataclasses import dataclass
 
 import pytest
 
+from emu import packets as pk
 from emu.bootloaders import TftpClientDevice
 from harness import images
 
@@ -316,6 +318,39 @@ def test_mr500(env):
     ap51.wait_for(r"MR500 router: flash complete")
 
 
+def test_udp_checksum_zero(env):
+    """A UDP checksum that computes to 0 is sent as 0xffff (RFC 768)."""
+    server, device, sport = "192.168.99.8", "192.168.99.9", 40000
+    img = bytearray(images.uboot_image(1024))
+
+    # choose the last word of DATA block 1 so that the ones' complement sum
+    # of the datagram is 0xffff, i.e. its checksum computes to 0
+    img[510:512] = b"\0\0"
+    length = 8 + 4 + 512
+    datagram = (
+        pk.ip(server)
+        + pk.ip(device)
+        + struct.pack("!BBH", 0, pk.IPPROTO_UDP, length)
+        + struct.pack("!HHHH", 69, sport, length, 0)
+        + pk.tftp_data(1, bytes(img[:512]))
+    )
+    img[510:512] = struct.pack("!H", pk.checksum(datagram))
+
+    ap51 = env.start(env.image(bytes(img)))
+    dev = env.device(
+        TftpClientDevice,
+        DEV_MAC,
+        device,
+        server,
+        b"\0" * 6,
+        filename="mr500.bin",
+        sport=sport,
+    )
+    dev.finish(30)
+    assert dev.flash == {"mr500.bin": bytes(img)}
+    ap51.wait_for(r"MR500 router: flash complete")
+
+
 @pytest.mark.parametrize("filename", ["ras.bin", "RAS.BIN"])
 def test_zyxel(env, filename):
     """Zyxel: the complete Zyxel image is served as ras.bin."""
@@ -333,3 +368,52 @@ def test_zyxel(env, filename):
     assert dev.flash == {filename: img}
     ap51.wait_for(r"device type 'Zyxel' detected")
     ap51.wait_for(r"Zyxel: flash complete")
+
+
+class RawTftpDevice(TftpClientDevice):
+    """Sends raw TFTP datagrams once it knows the address of ap51-flash."""
+
+    def __init__(self, *args, datagrams, **kw):
+        super().__init__(*args, **kw)
+        self.datagrams = datagrams
+
+    def script(self):
+        server_mac = self.arp_resolve(self.server_ip, tha=self.tha)
+        for datagram in self.datagrams:
+            self.send_udp(server_mac, self.server_ip, 40000, 69, datagram)
+
+
+def send_tftp(env, *datagrams):
+    ap51 = env.start(env.image(images.CeFirmware(["OM2P"]).data))
+    dev = env.device(
+        RawTftpDevice, DEV_MAC, OM_DEVICE, OM_SERVER, a(""), datagrams=datagrams
+    )
+    dev.finish(30)
+    return ap51
+
+
+def test_short_datagram(env):
+    """A datagram without a complete TFTP header is ignored."""
+    ap51 = send_tftp(
+        env,
+        struct.pack("!H", pk.TFTP_ERROR),
+        pk.tftp_request(pk.TFTP_RRQ, "nonexistent.bin"),
+    )
+    ap51.wait_for(r"asks for 'nonexistent.bin' - file not found")
+    assert "TFTP error" not in ap51.output()
+
+
+def test_error_message(env):
+    """The message of every TFTP error is printed, but only as plain text."""
+    # the message is not NUL terminated and long enough to need no padding
+    msg = b"disk full \x1b[31m, can't write the file"
+    ap51 = send_tftp(env, struct.pack("!HH", pk.TFTP_ERROR, 3) + msg)
+    ap51.wait_for(r"TFTP error code 3: disk full \[31m, can't write the file\n")
+    assert "\x1b" not in ap51.output()
+
+
+def test_file_name_control_characters(env):
+    """An unknown file name is only printed as plain text."""
+    ap51 = send_tftp(env, pk.tftp_request(pk.TFTP_RRQ, "x\x1b[31m.bin"))
+    ap51.wait_for(r"asks for 'x\[31m.bin' - file not found")
+    assert "\x1b" not in ap51.output()

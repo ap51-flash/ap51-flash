@@ -151,6 +151,10 @@ static int tftp_packet_send_data(struct node *node, unsigned short src_port,
 	sum = chksum(sum, (void *)out_udphdr, ntohs(out_udphdr->len));
 	out_udphdr->check = ~(htons(sum));
 
+	/* RFC 768: zero means "no checksum", send a computed zero as all ones */
+	if (out_udphdr->check == 0)
+		out_udphdr->check = 0xffff;
+
 	out_iphdr->tot_len = htons(20 + 8 + tftp_data_len);
 	out_iphdr->check = 0;
 	out_iphdr->check = ~(htons(chksum(0, (void *)out_iphdr, sizeof(struct iphdr))));
@@ -183,6 +187,45 @@ int netconsole_init_upload(struct node *node)
 
 	return tftp_packet_send_data(node, htons(IPPORT_NETCONSOLE),
 				     htons(IPPORT_NETCONSOLE), data_len);
+}
+
+/* TFTP strings are NetASCII and not necessarily NUL terminated inside the
+ * datagram; copy only printable characters so they cannot inject terminal
+ * escape sequences. Returns the number of copied characters
+ */
+static size_t tftp_copy_printable(char *buff, size_t buff_len,
+				  const char *msg, int msg_len)
+{
+	size_t len = 0;
+	int i;
+
+	for (i = 0; i < msg_len && msg[i] != '\0'; i++) {
+		if (len == buff_len - 1)
+			break;
+
+		if (msg[i] < ' ' || msg[i] > '~')
+			continue;
+
+		buff[len++] = msg[i];
+	}
+	buff[len] = '\0';
+
+	return len;
+}
+
+static void tftp_print_error(const struct node *node, unsigned short code,
+			     const char *msg, int msg_len)
+{
+	char buff[128];
+	size_t len;
+
+	len = tftp_copy_printable(buff, sizeof(buff), msg, msg_len);
+
+	fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: received TFTP error code %u%s%s\n",
+		node->his_mac_addr[0], node->his_mac_addr[1],
+		node->his_mac_addr[2], node->his_mac_addr[3],
+		node->his_mac_addr[4], node->his_mac_addr[5],
+		node->router_type->desc, code, len ? ": " : "", buff);
 }
 
 static void handle_arp_packet(const char *packet_buff, int packet_buff_len,
@@ -279,6 +322,8 @@ static void handle_arp_packet(const char *packet_buff, int packet_buff_len,
 static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 			      struct node *node)
 {
+	char file_name_print[128];
+	int file_name_len;
 	struct udphdr *udphdr;
 	struct file_info *file_info;
 	unsigned short opcode, block;
@@ -315,6 +360,12 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 		return;
 	}
 
+	/* every TFTP message carries at least a 2 byte opcode followed by a
+	 * 2 byte block/error-code field
+	 */
+	if (!len_check(packet_buff_len, sizeof(struct udphdr) + 4, "TFTP"))
+		return;
+
 	opcode = ntohs(*(unsigned short *)(packet_buff + sizeof(struct udphdr)));
 	block = ntohs(*(unsigned short *)(packet_buff + sizeof(struct udphdr) + 2));
 	/* fprintf(stderr, "tftp opcode=%d, block=%d, len=%i\n", opcode,
@@ -324,6 +375,12 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 	/* TFTP read request */
 	case 1:
 		file_name = packet_buff + sizeof(struct udphdr) + 2;
+		file_name_len = packet_buff_len - (int)sizeof(struct udphdr) - 2;
+
+		/* the file name must be terminated inside the datagram */
+		if (!memchr(file_name, '\0', file_name_len))
+			goto out;
+
 		switch (node->flash_mode) {
 		case FLASH_MODE_UKNOWN:
 			/* ignore */
@@ -337,6 +394,9 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 			file_info = router_image_get_file(node->router_type,
 							  file_name);
 			if (!file_info) {
+				tftp_copy_printable(file_name_print,
+						    sizeof(file_name_print),
+						    file_name, file_name_len);
 				fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: tftp client asks for '%s' - file not found ...\n",
 					node->his_mac_addr[0],
 					node->his_mac_addr[1],
@@ -344,7 +404,8 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 					node->his_mac_addr[3],
 					node->his_mac_addr[4],
 					node->his_mac_addr[5],
-					node->router_type->desc, file_name);
+					node->router_type->desc,
+					file_name_print);
 				goto out;
 			}
 
@@ -503,20 +564,9 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 		break;
 	/* TFTP error */
 	case 5:
-		if ((block == 2) && (htons(udphdr->len) - sizeof(struct udphdr) > 4))
-			fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: received TFTP error: %s\n",
-				node->his_mac_addr[0], node->his_mac_addr[1],
-				node->his_mac_addr[2], node->his_mac_addr[3],
-				node->his_mac_addr[4], node->his_mac_addr[5],
-				node->router_type->desc,
-				(packet_buff + sizeof(struct udphdr) + 4));
-		else
-			fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: received TFTP error code: %d\n",
-				node->his_mac_addr[0], node->his_mac_addr[1],
-				node->his_mac_addr[2], node->his_mac_addr[3],
-				node->his_mac_addr[4], node->his_mac_addr[5],
-				node->router_type->desc, block);
-
+		tftp_print_error(node, block,
+				 packet_buff + sizeof(struct udphdr) + 4,
+				 packet_buff_len - (int)sizeof(struct udphdr) - 4);
 		break;
 	default:
 		fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: unexpected TFTP opcode: %d\n",
