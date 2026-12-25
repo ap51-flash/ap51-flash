@@ -485,7 +485,11 @@ class RedBootDevice(Device):
         if m:
             self.load_addrs.append(m.group(1))
             name = m.group(2)
-            data = self.tftp_get(self.peer[0], self.server_ip, name, options={})
+            try:
+                data = self.tftp_get(self.peer[0], self.server_ip, name, options={})
+            except Timeout:
+                self.write(f"Can't load '{name}': operation timed out\nRedBoot> ")
+                return
             self.loaded[name] = data
             self.last_loaded = data
             self.write(
