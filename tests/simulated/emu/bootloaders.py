@@ -165,6 +165,7 @@ class UbntTftpServerDevice(Device):
         flash_time=10.5,
         early_arp=None,
         reject_image=False,
+        rrq_after=None,
         **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
@@ -173,6 +174,8 @@ class UbntTftpServerDevice(Device):
         self.flash_time = flash_time
         self.early_arp = early_arp
         self.reject_image = reject_image
+        # number of the block after which a read request is sent
+        self.rrq_after = rrq_after
         self.lose_acks = set(lose_acks)
         self.filename = None
         self.mode = None
@@ -246,6 +249,10 @@ class UbntTftpServerDevice(Device):
                 data += payload
                 expected += 1
                 last_ack = pk.tftp_ack(block)
+                if block == self.rrq_after:
+                    self.log("read request")
+                    request = pk.tftp_request(pk.TFTP_RRQ, "flash_update")
+                    self.send_udp(mac, ip, 69, port, request)
                 if block in self.lose_acks:
                     self.lose_acks.discard(block)
                     self.log(f"losing ACK {block}")

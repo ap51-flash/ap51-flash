@@ -105,3 +105,13 @@ def test_ubnt_no_image(env):
     with pytest.raises(Exception, match="stopped"):
         dev.finish(5)
     assert dev.filename is None
+
+
+def test_ubnt_read_request(env):
+    """A read request doesn't restart the upload."""
+    img = images.ubnt_image(70000)
+    ap51 = env.start(env.image(img))
+    dev = env.device(UbntTftpServerDevice, DEV_MAC, rrq_after=10)
+    dev.finish(60)
+    assert dev.data == expected(img)
+    ap51.wait_for(r"ubiquiti: flash complete")
