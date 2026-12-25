@@ -340,7 +340,7 @@ class RedBootDevice(Device):
 
     # --- TCP ------------------------------------------------------------
 
-    def _tcp(self, flags, payload=b""):
+    def _tcp(self, flags, payload=b"", **kw):
         mac, ip, port = self.peer
         self.send_ip(
             mac,
@@ -355,6 +355,7 @@ class RedBootDevice(Device):
                 self.rcv_nxt or 0,
                 flags,
                 payload,
+                **kw,
             ),
         )
 

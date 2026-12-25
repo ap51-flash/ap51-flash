@@ -4,6 +4,7 @@
 
 import pytest
 
+from emu import packets as pk
 from emu.bootloaders import RedBootDevice
 from harness import images
 
@@ -101,3 +102,24 @@ def test_redboot_concurrent(env):
         dev.finish(40)
         assert dev.loaded["rootfs"].startswith(rootfs)
     ap51.wait_for(r"redboot: flash complete", count=2)
+
+
+class BogusDataOffset(RedBootDevice):
+    """Sends a TCP header that claims to be longer than the segment."""
+
+    def execute(self, cmd):
+        if cmd == "version\n":
+            self._tcp(pk.TCP_ACK, doff=15)
+        super().execute(cmd)
+
+
+def test_redboot_bogus_data_offset(env):
+    """A segment with a bogus data offset doesn't break the session."""
+    kernel, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(BogusDataOffset, DEV_MAC)
+    dev.finish(40)
+    assert dev.commands == expected_commands(
+        "192.168.1.1", "192.168.1.20", len(kernel), False
+    )
+    ap51.wait_for(r"redboot: flash complete")

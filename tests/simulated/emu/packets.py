@@ -125,9 +125,20 @@ def udp(src_ip, dst_ip, sport, dport, payload):
 
 
 def tcp(
-    src_ip, dst_ip, sport, dport, seq, ack, flags, payload=b"", window=8192, options=b""
+    src_ip,
+    dst_ip,
+    sport,
+    dport,
+    seq,
+    ack,
+    flags,
+    payload=b"",
+    window=8192,
+    options=b"",
+    doff=None,
 ):
-    doff = (20 + len(options)) // 4
+    if doff is None:
+        doff = (20 + len(options)) // 4
     hdr = struct.pack(
         "!HHIIBBHHH",
         sport,
