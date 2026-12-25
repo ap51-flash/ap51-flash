@@ -689,7 +689,8 @@ int telnet_send_cmd(struct node *node, const char *cmd)
 	strncpy(packet_buff, cmd, buflen);
 	packet_buff[buflen - 1] = '\0';
 
-	return tcp_send_data(node, (int)strlen(cmd));
+	/* strncpy() may have truncated cmd */
+	return tcp_send_data(node, (int)strlen(packet_buff));
 }
 
 static void handle_tcp_packet(char *packet_buff, int packet_buff_len,
@@ -698,6 +699,10 @@ static void handle_tcp_packet(char *packet_buff, int packet_buff_len,
 	struct tcphdr *tcphdr;
 	unsigned int data_len;
 	char *buff;
+
+	/* no SYN was sent yet - the buffer is allocated before the first one */
+	if (!node->tcp_state.packet_buff)
+		goto out;
 
 	if (!len_check(packet_buff_len, sizeof(struct tcphdr), "TCP"))
 		goto out;
@@ -712,6 +717,16 @@ static void handle_tcp_packet(char *packet_buff, int packet_buff_len,
 		goto out;
 
 	if (tcphdr->ack != 1)
+		goto out;
+
+	/* a valid TCP header is at least 5 words (sizeof(struct tcphdr)) long
+	 * and must fit into the received data; otherwise the unsigned data_len
+	 * computation below would wrap around
+	 */
+	if (tcphdr->doff < 5)
+		goto out;
+
+	if (!len_check(packet_buff_len, tcphdr->doff * 4, "TCP"))
 		goto out;
 
 	data_len = packet_buff_len - (tcphdr->doff * 4);
@@ -735,9 +750,21 @@ static void handle_tcp_packet(char *packet_buff, int packet_buff_len,
 		node->tcp_state.status = TCP_STATUS_TELNET_READY;
 		node->tcp_state.my_ack_seq += data_len;
 
-		/* send CTRL + C */
+		/* remember the banner: RedBoot retransmits it when the CTRL + C
+		 * gets lost, and the retransmission check in
+		 * TCP_STATUS_TELNET_READY must answer it with the CTRL + C
+		 * instead of handling it as new output
+		 */
+		node->tcp_state.his_seq = tcphdr->seq;
+		node->tcp_state.his_ack_seq = tcphdr->ack_seq;
+		node->tcp_state.his_last_len = data_len;
+
+		/* send CTRL + C; tcp_resend_data() takes the length from the
+		 * NUL terminator, the buffer still holds the SYN's MSS option
+		 */
 		buff = node->tcp_state.packet_buff + ETH_HLEN + sizeof(struct iphdr) + sizeof(struct tcphdr);
 		buff[0] = 0x03;
+		buff[1] = '\0';
 		tcp_send_data(node, 1);
 		break;
 	case TCP_STATUS_TELNET_READY:
@@ -768,7 +795,7 @@ static void handle_tcp_packet(char *packet_buff, int packet_buff_len,
 		if (ntohl(tcphdr->ack_seq) > node->tcp_state.my_seq)
 			node->tcp_state.my_seq = ntohl(tcphdr->ack_seq);
 		packet_buff[packet_buff_len] = '\0';
-		redboot_main(node, (char *)(tcphdr + 1));
+		redboot_main(node, packet_buff + tcphdr->doff * 4);
 		break;
 	default:
 		return;

@@ -4,6 +4,7 @@
 
 import pytest
 
+from emu import packets as pk
 from emu.bootloaders import RedBootDevice
 from harness import images
 
@@ -101,3 +102,90 @@ def test_redboot_concurrent(env):
         dev.finish(40)
         assert dev.loaded["rootfs"].startswith(rootfs)
     ap51.wait_for(r"redboot: flash complete", count=2)
+
+
+class BogusDataOffset(RedBootDevice):
+    """Sends a TCP header that claims to be longer than the segment."""
+
+    def execute(self, cmd):
+        if cmd == "version\n":
+            self._tcp(pk.TCP_ACK, doff=15)
+        super().execute(cmd)
+
+
+def test_redboot_bogus_data_offset(env):
+    """A segment with a bogus data offset doesn't break the session."""
+    kernel, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(BogusDataOffset, DEV_MAC)
+    dev.finish(40)
+    assert dev.commands == expected_commands(
+        "192.168.1.1", "192.168.1.20", len(kernel), False
+    )
+    ap51.wait_for(r"redboot: flash complete")
+
+
+class TcpTimestamps(RedBootDevice):
+    """Sends its output with the TCP timestamp option."""
+
+    def _tcp(self, flags, payload=b"", **kw):
+        if payload:
+            # NOP, NOP, timestamp
+            kw["options"] = bytes.fromhex("0101080a0000000100000000")
+        super()._tcp(flags, payload, **kw)
+
+
+def test_redboot_tcp_options(env):
+    """TCP options are not taken as telnet text.
+
+    Otherwise, the 8 MiB flash is not found in the version output.
+    """
+    kernel, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(TcpTimestamps, DEV_MAC, flash_8mb=True)
+    dev.finish(40)
+    assert dev.commands == expected_commands(
+        "192.168.1.1", "192.168.1.20", len(kernel), True
+    )
+    ap51.wait_for(r"redboot: flash complete")
+
+
+class EarlySynAck(RedBootDevice):
+    """Still retransmits the SYN+ACK for a previous run of ap51-flash."""
+
+    def script(self):
+        self.peer = (pk.mac("00:ba:be:ca:ff:00"), pk.ip("192.168.1.20"), 13337)
+        self.send_arp(pk.ARPOP_REQUEST, self.ip, spa=self.ip)
+        self._tcp(pk.TCP_SYN | pk.TCP_ACK)
+        super().script()
+
+
+def test_redboot_early_syn_ack(env):
+    """A SYN+ACK before the SYN of ap51-flash is ignored."""
+    _, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(EarlySynAck, DEV_MAC)
+    dev.finish(40)
+    ap51.wait_for(r"redboot: flash complete")
+
+
+class LostCtrlC(RedBootDevice):
+    """Doesn't get the first CTRL + C and retransmits its banner."""
+
+    def abort_boot_script(self):
+        seq, rcv_nxt = self.seq, self.rcv_nxt
+        super().abort_boot_script()
+        self.seq, self.rcv_nxt = seq, rcv_nxt
+        super().abort_boot_script()
+
+
+def test_redboot_lost_ctrl_c(env):
+    """A retransmitted banner is answered with CTRL + C again."""
+    kernel, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(LostCtrlC, DEV_MAC)
+    dev.finish(40)
+    assert dev.commands == expected_commands(
+        "192.168.1.1", "192.168.1.20", len(kernel), False
+    )
+    ap51.wait_for(r"redboot: flash complete")

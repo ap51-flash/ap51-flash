@@ -340,7 +340,7 @@ class RedBootDevice(Device):
 
     # --- TCP ------------------------------------------------------------
 
-    def _tcp(self, flags, payload=b""):
+    def _tcp(self, flags, payload=b"", **kw):
         mac, ip, port = self.peer
         self.send_ip(
             mac,
@@ -355,6 +355,7 @@ class RedBootDevice(Device):
                 self.rcv_nxt or 0,
                 flags,
                 payload,
+                **kw,
             ),
         )
 
@@ -437,12 +438,15 @@ class RedBootDevice(Device):
 
     # --- RedBoot CLI ----------------------------------------------------
 
-    def script(self):
-        self.accept()
-
+    def abort_boot_script(self):
         self.write("== Executing boot script in 5.000 seconds - enter ^C to abort\n")
         if self.read() != "\x03":
             raise DeviceError("expected ^C")
+
+    def script(self):
+        self.accept()
+
+        self.abort_boot_script()
         self.write("^C\nRedBoot> ")
 
         while not self.reset:
