@@ -167,3 +167,25 @@ def test_redboot_early_syn_ack(env):
     dev = env.device(EarlySynAck, DEV_MAC)
     dev.finish(40)
     ap51.wait_for(r"redboot: flash complete")
+
+
+class LostCtrlC(RedBootDevice):
+    """Doesn't get the first CTRL + C and retransmits its banner."""
+
+    def abort_boot_script(self):
+        seq, rcv_nxt = self.seq, self.rcv_nxt
+        super().abort_boot_script()
+        self.seq, self.rcv_nxt = seq, rcv_nxt
+        super().abort_boot_script()
+
+
+def test_redboot_lost_ctrl_c(env):
+    """A retransmitted banner is answered with CTRL + C again."""
+    kernel, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(LostCtrlC, DEV_MAC)
+    dev.finish(40)
+    assert dev.commands == expected_commands(
+        "192.168.1.1", "192.168.1.20", len(kernel), False
+    )
+    ap51.wait_for(r"redboot: flash complete")

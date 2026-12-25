@@ -441,12 +441,15 @@ class RedBootDevice(Device):
 
     # --- RedBoot CLI ----------------------------------------------------
 
-    def script(self):
-        self.accept()
-
+    def abort_boot_script(self):
         self.write("== Executing boot script in 5.000 seconds - enter ^C to abort\n")
         if self.read() != "\x03":
             raise DeviceError("expected ^C")
+
+    def script(self):
+        self.accept()
+
+        self.abort_boot_script()
         self.write("^C\nRedBoot> ")
 
         while not self.reset:
