@@ -6,7 +6,9 @@ from dataclasses import dataclass
 
 import pytest
 
+from emu import packets as pk
 from emu.bootloaders import TftpClientDevice
+from emu.device import Link
 from harness import images
 
 OM_SERVER = "192.168.100.8"
@@ -205,6 +207,35 @@ def test_concurrent_devices(env):
         dev.finish(60)
         check_flashed(dev, fw)
     ap51.wait_for(r"OM5P: flash complete", count=len(devs))
+
+
+def test_source_mac_unique(env):
+    """More than 256 devices don't share a source MAC of ap51-flash."""
+    env.start(env.image(images.CeFirmware(["OM2P"]).data))
+    link = Link(env.link.dev)
+    seen = set()
+    try:
+        for i in range(257):
+            mac = bytes.fromhex("02000000") + i.to_bytes(2, "big")
+            link.send(
+                pk.arp_frame(
+                    pk.ARPOP_REQUEST,
+                    mac,
+                    pk.ip(OM_DEVICE),
+                    pk.ZERO_MAC,
+                    pk.ip(OM_SERVER),
+                )
+            )
+            while True:
+                raw = link.recv(5)
+                assert raw, f"no ARP reply for device {i}"
+                frame = pk.parse(raw)
+                if frame.dst == mac and frame.is_arp:
+                    break
+            seen.add(frame.sha)
+    finally:
+        link.close()
+    assert len(seen) == 257
 
 
 def test_packet_loss(env):
