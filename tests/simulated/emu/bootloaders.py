@@ -247,10 +247,11 @@ class UbntTftpServerDevice(Device):
             if len(payload) > 512:
                 raise DeviceError("block larger than 512 bytes")
 
-            if block == expected:
-                if block in self.lose_blocks:
-                    self.lose_blocks.discard(block)
-                    self.log(f"losing block {block}")
+            # the block number on the wire wraps, expected doesn't
+            if block == expected & 0xFFFF:
+                if expected in self.lose_blocks:
+                    self.lose_blocks.discard(expected)
+                    self.log(f"losing block {expected}")
                     continue
                 data += payload
                 expected += 1
@@ -266,7 +267,7 @@ class UbntTftpServerDevice(Device):
                 self.send_udp(mac, ip, 69, port, last_ack)
                 if len(payload) < 512:
                     break
-            elif block == expected - 1:
+            elif block == (expected - 1) & 0xFFFF:
                 self.send_udp(mac, ip, 69, port, last_ack)
             else:
                 raise DeviceError(f"got block {block}, expected {expected}")

@@ -124,5 +124,21 @@ def test_ubnt_lost_first_block(env):
     ap51 = env.start(path)
     dev = env.device(UbntTftpServerDevice, DEV_MAC, lose_blocks=(1,))
     dev.finish(60)
+    assert dev.data == expected(img)
     ap51.wait_for(r"ubiquiti: flash complete")
     assert ap51.count_open(path) == 0
+
+
+def test_ubnt_block_number_wrap(env):
+    """The 16 bit block number wraps after 65535 blocks.
+
+    The ACK before the second lost block has the number 0 again.
+    """
+    img = images.ubnt_image(65536 * 512 + 1000)
+    ap51 = env.start(env.image(img))
+    dev = env.device(UbntTftpServerDevice, DEV_MAC, lose_blocks=(65536, 65537))
+    dev.finish(300)
+    # don't let pytest explain a difference of 32 MiB
+    same = dev.data == expected(img)
+    assert same
+    ap51.wait_for(r"ubiquiti: flash complete")
