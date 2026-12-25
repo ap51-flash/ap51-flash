@@ -6,7 +6,9 @@ from dataclasses import dataclass
 
 import pytest
 
+from emu import packets as pk
 from emu.bootloaders import TftpClientDevice
+from emu.device import Link
 from harness import images
 
 OM_SERVER = "192.168.100.8"
@@ -207,6 +209,35 @@ def test_concurrent_devices(env):
     ap51.wait_for(r"OM5P: flash complete", count=len(devs))
 
 
+def test_source_mac_unique(env):
+    """More than 256 devices don't share a source MAC of ap51-flash."""
+    env.start(env.image(images.CeFirmware(["OM2P"]).data))
+    link = Link(env.link.dev)
+    seen = set()
+    try:
+        for i in range(257):
+            mac = bytes.fromhex("02000000") + i.to_bytes(2, "big")
+            link.send(
+                pk.arp_frame(
+                    pk.ARPOP_REQUEST,
+                    mac,
+                    pk.ip(OM_DEVICE),
+                    pk.ZERO_MAC,
+                    pk.ip(OM_SERVER),
+                )
+            )
+            while True:
+                raw = link.recv(5)
+                assert raw, f"no ARP reply for device {i}"
+                frame = pk.parse(raw)
+                if frame.dst == mac and frame.is_arp:
+                    break
+            seen.add(frame.sha)
+    finally:
+        link.close()
+    assert len(seen) == 257
+
+
 def test_packet_loss(env):
     """Lost DATA blocks: the client repeats its last ACK after a timeout."""
     fw = images.CeFirmware(["OM2P"], kernel_size=20000, rootfs_size=30000)
@@ -228,6 +259,15 @@ def test_duplicate_acks(env):
     dev.finish(60)
     check_flashed(dev, fw)
     ap51.wait_for(r"flash complete")
+
+
+def test_ping(env):
+    """ap51-flash answers ICMP echo requests for its address."""
+    fw = images.CeFirmware(["OM2P"])
+    env.start(env.image(fw.data))
+    dev = flashit_device(env, Model("OM2P", a("")), ping=True)
+    dev.finish(30)
+    check_flashed(dev, fw)
 
 
 def test_completion_timer(env):
@@ -278,12 +318,16 @@ def test_no_image_of_type(env):
     ap51.wait_for(r"is of type 'OM2P' that we have no image for")
 
 
-@pytest.mark.parametrize("sep", [":", "-"])
-def test_mac_allowlist(env, sep):
+@pytest.mark.parametrize(
+    "macstr",
+    ["02:00:00:00:03:01", "02-00-00-00-03-01", "2:0:0:0:3:1", "02:00:00:00:03:01\r"],
+    ids=["colon", "dash", "unpadded", "trailing-cr"],
+)
+def test_mac_allowlist(env, macstr):
     fw = images.CeFirmware(["OM2P"])
     allowed = "02:00:00:00:03:01"
     denied = "02:00:00:00:03:02"
-    ap51 = env.start(env.image(fw.data), args=["-m", allowed.replace(":", sep).upper()])
+    ap51 = env.start(env.image(fw.data), args=["-m", macstr])
     dev_ok = flashit_device(env, Model("OM2P", a("")), mac=allowed)
     dev_denied = flashit_device(env, Model("OM2P", a("")), mac=denied, arp_timeout=3)
 

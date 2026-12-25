@@ -34,7 +34,8 @@ enum tcp_packet_type {
 
 #define PACKET_BUFF_LEN 2000
 #define ARP_LEN (sizeof(struct ether_header) + sizeof(struct ether_arp))
-#define MAX_TCP_PAYLOAD (ETH_DATA_LEN - ETH_HLEN - sizeof(struct iphdr) - \
+/* ETH_DATA_LEN is the MTU, which already excludes the ethernet header */
+#define MAX_TCP_PAYLOAD (ETH_DATA_LEN - sizeof(struct iphdr) - \
 			 sizeof(struct tcphdr))
 
 static char *out_packet_buff;
@@ -90,6 +91,15 @@ static void arp_init(const uint8_t *src_mac, const uint8_t *dst_mac,
 	out_arphdr->ea_hdr.ar_op = htons(arp_type);
 	memcpy(out_arphdr->arp_sha, src_mac, ETH_ALEN);
 	store_ip_addr(out_arphdr->arp_spa, src_ip);
+
+	/* out_packet_buff is reused, arp_tha must not be the one of a previous
+	 * packet. It is unknown in a request
+	 */
+	if (arp_type == ARPOP_REPLY)
+		memcpy(out_arphdr->arp_tha, dst_mac, ETH_ALEN);
+	else
+		memset(out_arphdr->arp_tha, 0, ETH_ALEN);
+
 	store_ip_addr(out_arphdr->arp_tpa, dst_ip);
 }
 
@@ -782,6 +792,8 @@ static void handle_icmp_packet(char *packet_buff, int packet_buff_len,
 			      struct node *node)
 {
 	struct icmphdr *icmphdr;
+	int data_len, data_max;
+	char *out_icmp_data;
 	size_t len;
 
 	if (!len_check(packet_buff_len, sizeof(struct icmphdr), "ICMP"))
@@ -795,6 +807,15 @@ static void handle_icmp_packet(char *packet_buff, int packet_buff_len,
 
 	if (icmphdr->code != 0)
 		goto out;
+
+	/* an echo reply returns the data of the request (RFC 792). Clamp it
+	 * to what still fits in out_packet_buff
+	 */
+	data_len = packet_buff_len - (int)sizeof(struct icmphdr);
+	data_max = PACKET_BUFF_LEN - ETH_HLEN - (int)sizeof(*out_iphdr) -
+		   (int)sizeof(*out_icmphdr);
+	if (data_len > data_max)
+		data_len = data_max;
 
 	len = 0;
 	memcpy(out_ethhdr->ether_dhost, node->his_mac_addr, ETH_ALEN);
@@ -813,7 +834,8 @@ static void handle_icmp_packet(char *packet_buff, int packet_buff_len,
 	out_iphdr->saddr = node->our_ip_addr;
 	out_iphdr->daddr = node->his_ip_addr;
 
-	out_iphdr->tot_len = htons(sizeof(*out_iphdr) + sizeof(*out_icmphdr));
+	out_iphdr->tot_len = htons(sizeof(*out_iphdr) + sizeof(*out_icmphdr) +
+				   data_len);
 	out_iphdr->check = 0;
 	out_iphdr->check = ~(htons(chksum(0, (void *)out_iphdr,
 					  sizeof(*out_iphdr))));
@@ -825,11 +847,14 @@ static void handle_icmp_packet(char *packet_buff, int packet_buff_len,
 	out_icmphdr->un.echo.id = icmphdr->un.echo.id;
 	out_icmphdr->un.echo.sequence = icmphdr->un.echo.sequence;
 
+	out_icmp_data = (char *)out_icmphdr + sizeof(*out_icmphdr);
+	memcpy(out_icmp_data, packet_buff + sizeof(struct icmphdr), data_len);
+
 	out_icmphdr->checksum = 0;
 	out_icmphdr->checksum = ~(htons(chksum(0, (void *)out_icmphdr,
-					       sizeof(*out_icmphdr))));
+					       sizeof(*out_icmphdr) + data_len)));
 
-	len += sizeof(*out_icmphdr);
+	len += sizeof(*out_icmphdr) + data_len;
 
 	socket_write(out_packet_buff, len);
 out:

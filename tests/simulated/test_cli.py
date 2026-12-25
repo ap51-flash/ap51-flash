@@ -35,7 +35,20 @@ def test_no_interface(ap51_binary):
     assert "no interface specified" in res.stderr
 
 
-@pytest.mark.parametrize("mac", ["00:11:22:33:44", "garbage"])
+@pytest.mark.parametrize(
+    "mac",
+    [
+        "00:11:22:33:44:5g",
+        "00:11:22:33:44:-5",
+        "00:11:22:33:44: 5",
+        "00:11:22:33:44:0x5",
+        " 00:11:22:33:44:55",
+        "00:11:22-33-44-55",
+        "00:11:22:33:44",
+        "00:11:22:33:44:55:66",
+        "garbage",
+    ],
+)
 def test_bad_mac(ap51_binary, mac):
     res = run(ap51_binary, ["-m", mac, "eth0", "image.bin"])
     assert res.returncode != 0
