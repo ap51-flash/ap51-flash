@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -288,8 +289,15 @@ static int ci_verify(struct router_image *router_image, const char *buff,
 	if ((buff[0] != 'C') || (buff[1] != 'I'))
 		return 0;
 
-	sscanf(buff, "CI%08x%08x", &kernel_size, &rootfs_size);
+	/* sscanf() leaves sizes that don't parse uninitialized */
+	if (sscanf(buff, "CI%08x%08x", &kernel_size, &rootfs_size) != 2)
+		return 0;
+
 	if ((!kernel_size) || (!rootfs_size))
+		return 0;
+
+	/* the 64 KiB header area, kernel and rootfs must fit into the file */
+	if ((uint64_t)64 * 1024 + kernel_size + rootfs_size > (uint64_t)size)
 		return 0;
 
 	ret = router_image_add_file(router_image, "kernel", kernel_size,
@@ -369,7 +377,7 @@ static int ce_verify(struct router_image *router_image, const char *buff,
 		return 0;
 
 	/* the old format does not have a version field */
-	if (isxdigit(buff[2]) && isxdigit(buff[3])) {
+	if (isxdigit((unsigned char)buff[2]) && isxdigit((unsigned char)buff[3])) {
 		ret = sscanf(buff, "CE%02x", &ce_version);
 		if (ret != 1)
 			return 0;
@@ -426,6 +434,12 @@ static int ce_verify(struct router_image *router_image, const char *buff,
 			break;
 		}
 
+		/* later readers trust size and offset of the contained file */
+		if ((uint64_t)file_offset + file_size > (uint64_t)size) {
+			fprintf(stderr, "Error - bogus CE image: file extends beyond image\n");
+			return 0;
+		}
+
 		ret = router_image_add_file(router_image, name_buff, file_size,
 					    file_size, file_offset);
 		if (ret)
@@ -448,11 +462,6 @@ static int ce_verify(struct router_image *router_image, const char *buff,
 		}
 
 		image_size += file_size;
-	}
-
-	if (image_size > (unsigned)size) {
-		fprintf(stderr, "Error - bogus CE image: claimed size bigger than actual size\n");
-		return 0;
 	}
 
 	router_image->file_size = image_size;
@@ -498,7 +507,8 @@ static int zyxel_verify(struct router_image *router_image, const char *buff,
 	kernel_size = ntohl(zyxel_header->kernel_size);
 	rootfs_size = ntohl(zyxel_header->rootfs_size);
 
-	if ((unsigned)size != zyxel_hdr_size + kernel_size + rootfs_size)
+	/* the 32 bit sum of the header sizes could wrap */
+	if ((uint64_t)zyxel_hdr_size + kernel_size + rootfs_size != (uint64_t)size)
 		return 0;
 
 	ret = router_image_add_file(router_image, "ras.bin", size, size, 0);
@@ -566,15 +576,23 @@ static int router_image_verify(struct router_image *router_image,
 	return ret;
 }
 
+/* image_verify() takes the size as an int. Its size checks cast it to
+ * uint64_t, which sign-extends a negative int.
+ */
+static bool router_image_size_valid(uint64_t size)
+{
+	return size <= INT_MAX;
+}
+
 static int router_image_init_embedded(struct router_image *router_image)
 {
 	const char *src = NULL;
-	unsigned int size = 0;
+	uint64_t size = 0;
 	int ret = 0;
 
 #if defined(LINUX) || defined(OSX)
 	src = router_image->embedded_img_pre_check;
-	size = (unsigned int)router_image->embedded_file_size;
+	size = router_image->embedded_file_size;
 #elif defined(WIN32)
 	HGLOBAL hGlobal;
 	HRSRC hRsrc;
@@ -592,7 +610,15 @@ static int router_image_init_embedded(struct router_image *router_image)
 	if (!src)
 		goto out;
 
-	ret = router_image_verify(router_image, src, size, size);
+	if (!router_image_size_valid(size)) {
+		fprintf(stderr, "Embedded image '%s' is too large to process\n",
+			router_image->desc);
+		router_image->embedded_img = NULL;
+		goto out;
+	}
+
+	ret = router_image_verify(router_image, src, (unsigned int)size,
+				  (int)size);
 	if (ret != 1)
 		router_image->embedded_img = NULL;
 
@@ -761,6 +787,7 @@ int router_images_verify_path(const char *image_path)
 	char *file_buff = NULL, found_consumer = 0;
 	unsigned int file_buff_size = IMAGE_HDR_MAX_LEN;
 	int fd, file_size, ret = -1, len;
+	off_t file_size_off;
 
 	file_buff = malloc(file_buff_size);
 	if (!file_buff)
@@ -781,19 +808,30 @@ int router_images_verify_path(const char *image_path)
 	}
 
 	len = ret;
+
+	file_size_off = lseek(fd, 0, SEEK_END);
+	if (file_size_off < 0) {
+		fprintf(stderr, "Unable to retrieve file size of '%s': %s - ignoring file\n",
+			image_path, strerror(errno));
+		ret = 0;
+		goto close_fd;
+	}
+
+	if (!router_image_size_valid((uint64_t)file_size_off)) {
+		fprintf(stderr, "Image '%s' is too large to process - ignoring file\n",
+			image_path);
+		ret = 0;
+		goto close_fd;
+	}
+
+	file_size = (int)file_size_off;
+
 	for (router_image = router_images; *router_image; ++router_image) {
 		if ((*router_image)->path || (*router_image)->embedded_img)
 			continue;
 
 		if (!(*router_image)->image_verify)
 			continue;
-
-		file_size = (int)lseek(fd, 0, SEEK_END);
-		if (file_size < 0) {
-			fprintf(stderr, "Unable to retrieve file size of '%s': %s\n",
-				image_path, strerror(errno));
-			continue;
-		}
 
 		(*router_image)->path = image_path;
 		ret = router_image_verify(*router_image, file_buff, len,
@@ -809,7 +847,7 @@ int router_images_verify_path(const char *image_path)
 		found_consumer = 1;
 
 #if defined(DEBUG)
-		printf("verify image path: %s: %s (%i bytes)\n",
+		printf("verify image path: %s: %s (%u bytes)\n",
 		       image_path, (*router_image)->desc,
 		       (*router_image)->file_size);
 #endif
@@ -836,6 +874,11 @@ int router_images_open_path(struct node *node)
 	    (node->router_type->image->file_size > 0)) {
 		    node->image_state.fd = 1;
 		    goto out;
+	}
+
+	if (!node->router_type->image->path) {
+		node->image_state.fd = -1;
+		goto out;
 	}
 
 	node->image_state.fd = open(node->router_type->image->path,
