@@ -509,38 +509,94 @@ static int zyxel_verify(struct router_image *router_image, const char *buff,
 	return 1;
 }
 
+/* image_verify() parses at most this many bytes of the image header */
+#define IMAGE_HDR_MAX_LEN (64 * 1024)
+
+/* undo whatever a failed image_verify() added to the router image; a later
+ * image of the same type must not inherit routers or files (with offsets into
+ * the rejected file) from it
+ */
+static void router_image_clear(struct router_image *router_image)
+{
+	struct router_info *router_info, *router_info_s;
+	struct file_info *file_info, *file_info_s;
+
+	list_for_each_entry_safe(router_info, router_info_s,
+				 &router_image->router_list, list) {
+		list_del(&router_info->list);
+		free(router_info);
+	}
+
+	list_for_each_entry_safe(file_info, file_info_s,
+				 &router_image->file_list, list) {
+		list_del(&file_info->list);
+		free(file_info);
+	}
+
+	router_image->file_size = 0;
+}
+
+/* buff holds the first buff_len bytes of an image of the given size */
+static int router_image_verify(struct router_image *router_image,
+			       const char *buff, unsigned int buff_len,
+			       int size)
+{
+	char *hdr;
+	int ret;
+
+	/* image_verify() parses the header with sscanf(), which reads until
+	 * a NUL. The image data is not NUL-terminated.
+	 */
+	if (buff_len > IMAGE_HDR_MAX_LEN)
+		buff_len = IMAGE_HDR_MAX_LEN;
+
+	hdr = malloc(buff_len + 1);
+	if (!hdr)
+		return -1;
+
+	memcpy(hdr, buff, buff_len);
+	hdr[buff_len] = '\0';
+
+	ret = router_image->image_verify(router_image, hdr, buff_len, size);
+	free(hdr);
+
+	if (ret != 1)
+		router_image_clear(router_image);
+
+	return ret;
+}
+
 static int router_image_init_embedded(struct router_image *router_image)
 {
+	const char *src = NULL;
+	unsigned int size = 0;
 	int ret = 0;
 
 #if defined(LINUX) || defined(OSX)
-
-	router_image->embedded_img = router_image->embedded_img_pre_check;
-	ret = router_image->image_verify(router_image,
-					 router_image->embedded_img_pre_check,
-					 (unsigned)router_image->embedded_file_size,
-					 (unsigned)router_image->embedded_file_size);
-	if (ret != 1)
-		router_image->embedded_img = NULL;
+	src = router_image->embedded_img_pre_check;
+	size = (unsigned int)router_image->embedded_file_size;
 #elif defined(WIN32)
 	HGLOBAL hGlobal;
 	HRSRC hRsrc;
-	int size;
-	char *buff;
 
 	hRsrc = FindResource(NULL, MAKEINTRESOURCE(router_image->embedded_img_res),
 			     RT_RCDATA);
 	if (hRsrc) {
 		hGlobal = LoadResource(NULL, hRsrc);
-		buff = LockResource(hGlobal);
+		src = LockResource(hGlobal);
 		size = SizeofResource(NULL, hRsrc);
-
-		router_image->embedded_img = buff;
-		ret = router_image->image_verify(router_image, buff, size, size);
-		if (ret != 1)
-			router_image->embedded_img = NULL;
 	}
 #endif
+
+	router_image->embedded_img = (char *)src;
+	if (!src)
+		goto out;
+
+	ret = router_image_verify(router_image, src, size, size);
+	if (ret != 1)
+		router_image->embedded_img = NULL;
+
+out:
 	return ret;
 }
 
@@ -703,7 +759,7 @@ int router_images_verify_path(const char *image_path)
 {
 	struct router_image **router_image;
 	char *file_buff = NULL, found_consumer = 0;
-	unsigned int file_buff_size = 64 * 1024; // max CE hdr size
+	unsigned int file_buff_size = IMAGE_HDR_MAX_LEN;
 	int fd, file_size, ret = -1, len;
 
 	file_buff = malloc(file_buff_size);
@@ -740,8 +796,11 @@ int router_images_verify_path(const char *image_path)
 		}
 
 		(*router_image)->path = image_path;
-		ret = (*router_image)->image_verify((*router_image), file_buff,
-						    len, file_size);
+		ret = router_image_verify(*router_image, file_buff, len,
+					  file_size);
+		if (ret < 0)
+			goto close_fd;
+
 		if (ret != 1) {
 			(*router_image)->path = NULL;
 			continue;
