@@ -1,0 +1,309 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 18:24:58 +0100
+Subject: [PATCH] lib: add verification of detached RSA signatures
+
+Firmware upgrades for several Open Mesh, Plasma Cloud and Datto devices
+carry a detached signature for their upgrade configuration. The boot
+loader holds the public keys in a key block.
+
+Both blocks use the same simple TLV format, described in
+include/u-boot/usign.h. A key entry holds the RSA public key in the
+form rsa_mod_exp_sw() expects (modulus, n0inv and R^2, like a FIT key
+node). A signature entry is a PKCS #1 v1.5 signature of the SHA-256
+hash. The data is valid when any signature matches any key.
+---
+ include/u-boot/usign.h |  71 +++++++++++++++++
+ lib/Kconfig            |  10 +++
+ lib/Makefile           |   1 +
+ lib/usign.c            | 170 +++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 252 insertions(+)
+ create mode 100644 include/u-boot/usign.h
+ create mode 100644 lib/usign.c
+
+diff --git a/include/u-boot/usign.h b/include/u-boot/usign.h
+new file mode 100644
+index 00000000..2921f1f9
+--- /dev/null
++++ b/include/u-boot/usign.h
+@@ -0,0 +1,71 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * Key and signature blocks for detached RSA signatures
++ *
++ * Every block and every entry in a block starts with this header (big
++ * endian), followed by length bytes of data:
++ *
++ *   u16 type, u16 version, u32 length
++ *
++ * A key block (USIGN_BLOCK_KEYS) holds key entries, a signature block
++ * (USIGN_BLOCK_SIGNATURES) holds signature entries. Entries of an unknown
++ * type or version are skipped.
++ *
++ * RSA key entry (USIGN_KEY_RSA, USIGN_KEY_RSA_V1), all big endian:
++ *
++ *   u32 bits, u32 n0inv, u64 exponent, modulus[bits / 8], rr[bits / 8]
++ *
++ * n0inv is -1 / modulus mod 2^32, rr is (2^bits)^2 mod modulus.
++ *
++ * RSA-SHA256 signature entry (USIGN_SIGNATURE_RSA_SHA256,
++ * USIGN_SIGNATURE_RSA_SHA256_V1): PKCS #1 v1.5 signature of the SHA-256
++ * hash of the data, as long as the modulus.
++ */
++
++#ifndef _U_BOOT_USIGN_H
++#define _U_BOOT_USIGN_H
++
++#include <linux/types.h>
++
++#define USIGN_BLOCK_KEYS			0
++#define USIGN_BLOCK_SIGNATURES			1
++#define USIGN_BLOCK_V1				1
++
++#define USIGN_KEY_RSA				0
++#define USIGN_KEY_RSA_V1			1
++
++#define USIGN_SIGNATURE_RSA_SHA256		0
++#define USIGN_SIGNATURE_RSA_SHA256_V1		1
++
++struct usign_hdr {
++	__be16 type;
++	__be16 version;
++	__be32 length;
++} __packed;
++
++/**
++ * usign_keys_size() - get the size of a key block
++ *
++ * @buf:	start of the key block
++ * @len:	number of bytes available at @buf
++ * Return:	size of the key block including its header, 0 if @buf holds no
++ *		key block with at least one entry
++ */
++size_t usign_keys_size(const void *buf, size_t len);
++
++/**
++ * usign_verify() - verify data against a signature block
++ *
++ * @keys:	key block
++ * @keys_len:	size of @keys
++ * @sigs:	signature block
++ * @sigs_len:	size of @sigs
++ * @data:	signed data
++ * @data_len:	size of @data
++ * Return:	0 if a signature in @sigs matches a key in @keys, -EINVAL for a
++ *		malformed block, -EBADMSG if no signature matches
++ */
++int usign_verify(const void *keys, size_t keys_len, const void *sigs,
++		 size_t sigs_len, const void *data, size_t data_len);
++
++#endif /* _U_BOOT_USIGN_H */
+diff --git a/lib/Kconfig b/lib/Kconfig
+index 4bb120c9..39177451 100644
+--- a/lib/Kconfig
++++ b/lib/Kconfig
+@@ -502,6 +502,16 @@ config AES
+ 
+ source "lib/ecdsa/Kconfig"
+ source "lib/rsa/Kconfig"
++
++config USIGN
++	bool "Verify detached RSA signatures in key and signature blocks"
++	depends on DM
++	select RSA
++	select SHA256
++	help
++	  Verify data against a signature block with RSA-SHA256 signatures
++	  and the public keys of a key block. The format is described in
++	  include/u-boot/usign.h.
+ source "lib/crypto/Kconfig"
+ source "lib/crypt/Kconfig"
+ 
+diff --git a/lib/Makefile b/lib/Makefile
+index 222378a8..4e062d7d 100644
+--- a/lib/Makefile
++++ b/lib/Makefile
+@@ -74,6 +74,7 @@ obj-y += crypto/
+ obj-$(CONFIG_$(PHASE_)ACPI) += acpi/
+ obj-$(CONFIG_ECDSA) += ecdsa/
+ obj-$(CONFIG_$(PHASE_)RSA) += rsa/
++obj-$(CONFIG_USIGN) += usign.o
+ obj-$(CONFIG_HASH) += hash-checksum.o
+ obj-$(CONFIG_BLAKE2) += blake2/blake2b.o
+ 
+diff --git a/lib/usign.c b/lib/usign.c
+new file mode 100644
+index 00000000..2e6c8025
+--- /dev/null
++++ b/lib/usign.c
+@@ -0,0 +1,170 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Verification of detached RSA signatures, see include/u-boot/usign.h
++ */
++
++#include <errno.h>
++#include <asm/unaligned.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++#include <u-boot/rsa.h>
++#include <u-boot/rsa-mod-exp.h>
++#include <u-boot/sha256.h>
++#include <u-boot/usign.h>
++
++#define USIGN_RSA_KEY_HDR_LEN	16
++
++struct usign_entry {
++	u16 type;
++	u16 version;
++	u32 len;
++	const u8 *data;
++};
++
++/* parse the header at @buf, which is followed by @len - header bytes */
++static int usign_parse(const void *buf, size_t len, struct usign_entry *entry)
++{
++	const struct usign_hdr *hdr = buf;
++
++	if (len < sizeof(*hdr))
++		return -EINVAL;
++
++	entry->type = get_unaligned_be16(&hdr->type);
++	entry->version = get_unaligned_be16(&hdr->version);
++	entry->len = get_unaligned_be32(&hdr->length);
++	entry->data = (const u8 *)buf + sizeof(*hdr);
++
++	if (entry->len > len - sizeof(*hdr))
++		return -EINVAL;
++
++	return 0;
++}
++
++static int usign_block(const void *buf, size_t len, u16 type,
++		       struct usign_entry *block)
++{
++	int ret;
++
++	ret = usign_parse(buf, len, block);
++	if (ret)
++		return ret;
++
++	if (block->type != type || block->version != USIGN_BLOCK_V1)
++		return -EINVAL;
++
++	return 0;
++}
++
++size_t usign_keys_size(const void *buf, size_t len)
++{
++	struct usign_entry block;
++
++	if (usign_block(buf, len, USIGN_BLOCK_KEYS, &block) || !block.len)
++		return 0;
++
++	return sizeof(struct usign_hdr) + block.len;
++}
++
++/* EMSA-PKCS1-v1_5: 00 01 ff .. ff 00 DigestInfo(SHA-256) hash */
++static bool usign_check_padding(const u8 *em, size_t len, const u8 *hash)
++{
++	size_t pad = len - SHA256_DER_LEN - SHA256_SUM_LEN;
++	size_t i;
++
++	if (em[0] != 0x00 || em[1] != 0x01 || em[pad - 1] != 0x00)
++		return false;
++
++	for (i = 2; i < pad - 1; i++) {
++		if (em[i] != 0xff)
++			return false;
++	}
++
++	if (memcmp(&em[pad], sha256_der_prefix, SHA256_DER_LEN))
++		return false;
++
++	return !memcmp(&em[pad + SHA256_DER_LEN], hash, SHA256_SUM_LEN);
++}
++
++static bool usign_rsa_sha256_verify(const struct usign_entry *key,
++				    const struct usign_entry *sig,
++				    const u8 *hash)
++{
++	/* rsa_mod_exp_sw() reads them as 32 bit words */
++	u32 modulus[RSA_MAX_KEY_BITS / 32];
++	u32 rr[RSA_MAX_KEY_BITS / 32];
++	u32 em[RSA_MAX_KEY_BITS / 32];
++	u32 s[RSA_MAX_KEY_BITS / 32];
++	struct key_prop prop = {};
++	u64 exponent;
++	u32 bits;
++	u32 len;
++
++	if (key->len < USIGN_RSA_KEY_HDR_LEN)
++		return false;
++
++	bits = get_unaligned_be32(&key->data[0]);
++	if (bits < RSA_MIN_KEY_BITS || bits > RSA_MAX_KEY_BITS || bits % 32)
++		return false;
++
++	len = bits / 8;
++	if (key->len != USIGN_RSA_KEY_HDR_LEN + 2 * len || sig->len != len)
++		return false;
++
++	/* still big endian, like the exponent in a FIT key node */
++	memcpy(&exponent, &key->data[8], sizeof(exponent));
++	memcpy(modulus, &key->data[USIGN_RSA_KEY_HDR_LEN], len);
++	memcpy(rr, &key->data[USIGN_RSA_KEY_HDR_LEN + len], len);
++	memcpy(s, sig->data, len);
++
++	prop.num_bits = bits;
++	prop.n0inv = get_unaligned_be32(&key->data[4]);
++	prop.public_exponent = &exponent;
++	prop.exp_len = sizeof(exponent);
++	prop.modulus = modulus;
++	prop.rr = rr;
++
++	if (rsa_mod_exp_sw((const u8 *)s, len, &prop, (u8 *)em))
++		return false;
++
++	return usign_check_padding((const u8 *)em, len, hash);
++}
++
++int usign_verify(const void *keys, size_t keys_len, const void *sigs,
++		 size_t sigs_len, const void *data, size_t data_len)
++{
++	struct usign_entry kblock, sblock;
++	struct usign_entry key, sig;
++	u8 hash[SHA256_SUM_LEN];
++	size_t kpos, spos;
++
++	if (usign_block(keys, keys_len, USIGN_BLOCK_KEYS, &kblock) ||
++	    usign_block(sigs, sigs_len, USIGN_BLOCK_SIGNATURES, &sblock))
++		return -EINVAL;
++
++	sha256_csum_wd(data, data_len, hash, CHUNKSZ_SHA256);
++
++	for (kpos = 0; kpos < kblock.len;
++	     kpos += sizeof(struct usign_hdr) + key.len) {
++		if (usign_parse(&kblock.data[kpos], kblock.len - kpos, &key))
++			return -EINVAL;
++
++		if (key.type != USIGN_KEY_RSA || key.version != USIGN_KEY_RSA_V1)
++			continue;
++
++		for (spos = 0; spos < sblock.len;
++		     spos += sizeof(struct usign_hdr) + sig.len) {
++			if (usign_parse(&sblock.data[spos], sblock.len - spos,
++					&sig))
++				return -EINVAL;
++
++			if (sig.type != USIGN_SIGNATURE_RSA_SHA256 ||
++			    sig.version != USIGN_SIGNATURE_RSA_SHA256_V1)
++				continue;
++
++			if (usign_rsa_sha256_verify(&key, &sig, hash))
++				return 0;
++		}
++	}
++
++	return -EBADMSG;
++}

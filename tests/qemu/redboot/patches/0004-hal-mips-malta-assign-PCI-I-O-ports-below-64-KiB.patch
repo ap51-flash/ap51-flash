@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 23:03:05 +0100
+Subject: [PATCH 4/5] hal/mips/malta: assign PCI I/O ports below 64 KiB
+
+QEMU only maps the first 64 KiB of the PCI I/O space. The registers of the
+network card were not reachable.
+---
+ packages/hal/mips/malta/v3_0/include/plf_io.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/hal/mips/malta/v3_0/include/plf_io.h b/packages/hal/mips/malta/v3_0/include/plf_io.h
+index 1b7896c..e6098fc 100644
+--- a/packages/hal/mips/malta/v3_0/include/plf_io.h
++++ b/packages/hal/mips/malta/v3_0/include/plf_io.h
+@@ -526,7 +526,7 @@ externC void cyg_hal_plf_pci_init(void);
+ 
+ // Map PCI device resources starting from these addresses in PCI space.
+ #define HAL_PCI_ALLOC_BASE_MEMORY    (HAL_MALTA_PCI_MEM0_BASE + 0x20000)
+-#define HAL_PCI_ALLOC_BASE_IO        0x10000
++#define HAL_PCI_ALLOC_BASE_IO        0x00001000
+ 
+ // This is where the PCI spaces are mapped in the CPU's address space.
+ // 

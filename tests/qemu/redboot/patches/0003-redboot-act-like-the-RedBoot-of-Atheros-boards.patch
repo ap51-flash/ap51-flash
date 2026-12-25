@@ -1,0 +1,479 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 22:56:44 +0100
+Subject: [PATCH 3/5] redboot: act like the RedBoot of Atheros boards
+
+ap51-flash depends on some details of these RedBoot versions:
+
+* "fis load -l" loads an LZMA compressed kernel
+* "version" shows the flash size in the format of eCos 2.0
+* the boot script is enabled, otherwise "fconfig boot_script_data" doesn't
+  ask for a script
+---
+ packages/redboot/v3_0/cdl/redboot.cdl |  10 +
+ packages/redboot/v3_0/src/fconfig.c   |   4 +-
+ packages/redboot/v3_0/src/flash.c     |  41 +++-
+ packages/redboot/v3_0/src/lzma.c      | 304 ++++++++++++++++++++++++++
+ packages/redboot/v3_0/src/lzma.h      |  10 +
+ 5 files changed, 362 insertions(+), 7 deletions(-)
+ create mode 100644 packages/redboot/v3_0/src/lzma.c
+ create mode 100644 packages/redboot/v3_0/src/lzma.h
+
+diff --git a/packages/redboot/v3_0/cdl/redboot.cdl b/packages/redboot/v3_0/cdl/redboot.cdl
+index 8a5dc14..8d2e32c 100644
+--- a/packages/redboot/v3_0/cdl/redboot.cdl
++++ b/packages/redboot/v3_0/cdl/redboot.cdl
+@@ -917,6 +917,16 @@ cdl_package CYGPKG_REDBOOT {
+                 }
+             }
+     
++            cdl_option CYGSEM_REDBOOT_FIS_LZMA {
++                display         "Support LZMA compressed images"
++                flavor          bool
++                default_value   0
++                compile -library=libextras.a lzma.c
++                description "
++                  This option adds the option -l to 'fis load', to
++                  decompress a .lzma file while loading it into RAM."
++            }
++
+             cdl_option CYGSEM_REDBOOT_FLASH_LOCK_SPECIAL {
+                 display       "Keep all RedBoot FLASH data blocks locked."
+                 flavor        bool
+diff --git a/packages/redboot/v3_0/src/fconfig.c b/packages/redboot/v3_0/src/fconfig.c
+index 6f4eae3..deeeac3 100644
+--- a/packages/redboot/v3_0/src/fconfig.c
++++ b/packages/redboot/v3_0/src/fconfig.c
+@@ -128,7 +128,7 @@ RedBoot_config_option("Run script at boot",
+                       boot_script,
+                       ALWAYS_ENABLED, true,
+                       CONFIG_BOOL,
+-                      false
++                      true
+     );
+ RedBoot_config_option("Boot script",
+                       boot_script_data,
+@@ -145,7 +145,7 @@ RedBoot_config_option(_cat("Boot script timeout (",
+                       boot_script_timeout,
+                       "boot_script", true,
+                       CONFIG_INT,
+-                      0
++                      CYGNUM_REDBOOT_BOOT_SCRIPT_DEFAULT_TIMEOUT
+     );
+ #undef __cat
+ #undef _cat
+diff --git a/packages/redboot/v3_0/src/flash.c b/packages/redboot/v3_0/src/flash.c
+index 8d749d8..ba798f6 100644
+--- a/packages/redboot/v3_0/src/flash.c
++++ b/packages/redboot/v3_0/src/flash.c
+@@ -53,6 +53,9 @@
+ 
+ #include <redboot.h>
+ #include <cyg/io/flash.h>
++#ifdef CYGSEM_REDBOOT_FIS_LZMA
++#include "lzma.h"
++#endif
+ #include <fis.h>
+ #include <sib.h>
+ #include <cyg/infra/cyg_ass.h>         // assertion macros
+@@ -1475,13 +1478,16 @@ fis_load(int argc, char *argv[])
+     CYG_ADDRESS mem_addr;
+     bool mem_addr_set = false;
+     bool show_cksum = false;
+-    struct option_info opts[3];
++    struct option_info opts[4];
+ #if defined(CYGSEM_REDBOOT_FIS_CRC_CHECK)
+     unsigned long cksum;
+ #endif
+     int num_options;
+ #if defined(CYGPRI_REDBOOT_ZLIB_FLASH) ||  defined(CYGSEM_REDBOOT_FIS_CRC_CHECK)
+     bool decompress = false;
++#endif
++#ifdef CYGSEM_REDBOOT_FIS_LZMA
++    bool lzma = false;
+ #endif
+     cyg_flashaddr_t err_addr;
+ 
+@@ -1496,6 +1502,12 @@ fis_load(int argc, char *argv[])
+     num_options++;
+ #endif
+ 
++#ifdef CYGSEM_REDBOOT_FIS_LZMA
++    init_opts(&opts[num_options], 'l', false, OPTION_ARG_TYPE_FLG, 
++              (void *)&lzma, 0, "decompress LZMA");
++    num_options++;
++#endif
++
+     CYG_ASSERT(num_options <= NUM_ELEMS(opts), "Too many options");
+ 
+     if (!scan_opts(argc, argv, 2, opts, num_options, (void *)&name, OPTION_ARG_TYPE_STR, "image name"))
+@@ -1517,6 +1529,25 @@ fis_load(int argc, char *argv[])
+         return;
+     }
+ #endif
++#ifdef CYGSEM_REDBOOT_FIS_LZMA
++    if (lzma) {
++        long size = lzma_load_flash(img->flash_base, img->data_length,
++                                    (unsigned char *)mem_addr,
++                                    (CYG_ADDRESS)workspace_end - mem_addr);
++
++        if (size < 0) {
++            diag_printf("LZMA decompression error\n");
++            entry_address = (unsigned long)NO_MEMORY;
++            return;
++        }
++        load_address = mem_addr;
++        load_address_end = mem_addr + size;
++        entry_address = (unsigned long)img->entry_point;
++        diag_printf("Image loaded from %p-%p\n", (void *)load_address,
++                    (void *)load_address_end);
++        return;
++    }
++#endif
+ #ifdef CYGPRI_REDBOOT_ZLIB_FLASH
+     if (decompress) {
+         int err;
+@@ -1825,13 +1856,13 @@ _flash_info(void)
+     do {
+       ret = cyg_flash_get_info(i, &info);
+       if (ret == CYG_FLASH_ERR_OK) {
+-          diag_printf("FLASH: %p-%p", (void*)info.start, (void*)info.end);
++        // Same format as RedBoot from eCos 2.0. Flash tools parse it.
+         for (j=0;j < info.num_block_infos; j++) {
+-          diag_printf(", %d x 0x%x blocks",
++          diag_printf("FLASH: %p - %p, %d blocks of %p bytes each.\n",
++                      (void*)info.start, (void*)(info.end + 1),
+                       info.block_info[j].blocks,
+-                      (unsigned int)info.block_info[j].block_size);
++                      (void*)info.block_info[j].block_size);
+         }
+-        diag_printf("\n");
+       }
+       i++;
+     } while (ret != CYG_FLASH_ERR_INVALID);
+diff --git a/packages/redboot/v3_0/src/lzma.c b/packages/redboot/v3_0/src/lzma.c
+new file mode 100644
+index 0000000..c0d22ec
+--- /dev/null
++++ b/packages/redboot/v3_0/src/lzma.c
+@@ -0,0 +1,304 @@
++// SPDX-License-Identifier: GPL-2.0-or-later WITH eCos-exception-2.0
++// SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
++//
++// Decoder for .lzma files in flash, for "fis load -l"
++
++#include <redboot.h>
++#include <cyg/io/flash.h>
++
++#include "lzma.h"
++
++#define NUM_STATES      12
++#define NUM_POS_BITS    4
++#define MAX_LCLP        3       // LZMA SDK default: lc=3, lp=0
++#define LEN_LOW_BITS    3
++#define LEN_HIGH_BITS   8
++#define NUM_LEN_STATES  4
++#define ALIGN_BITS      4
++#define END_POS_MODEL   14
++#define NUM_FULL_DIST   (1 << (END_POS_MODEL / 2))
++#define PROB_INIT       1024
++
++typedef cyg_uint16 prob_t;
++
++struct len_probs {
++    prob_t choice, choice2;
++    prob_t low[1 << NUM_POS_BITS][1 << LEN_LOW_BITS];
++    prob_t mid[1 << NUM_POS_BITS][1 << LEN_LOW_BITS];
++    prob_t high[1 << LEN_HIGH_BITS];
++};
++
++static struct {
++    prob_t literal[0x300 << MAX_LCLP];
++    prob_t is_match[NUM_STATES][1 << NUM_POS_BITS];
++    prob_t is_rep[NUM_STATES];
++    prob_t is_rep_g0[NUM_STATES];
++    prob_t is_rep_g1[NUM_STATES];
++    prob_t is_rep_g2[NUM_STATES];
++    prob_t is_rep0_long[NUM_STATES][1 << NUM_POS_BITS];
++    prob_t pos_slot[NUM_LEN_STATES][64];
++    prob_t pos_special[NUM_FULL_DIST];
++    prob_t align[1 << ALIGN_BITS];
++    struct len_probs len, rep_len;
++} probs;
++
++static struct {
++    cyg_flashaddr_t addr;
++    unsigned long left;
++    unsigned char buf[512];
++    unsigned int pos, avail;
++    cyg_uint32 range, code;
++    bool error;
++} in;
++
++static cyg_uint8
++next_byte(void)
++{
++    cyg_flashaddr_t err_addr;
++
++    if (in.pos == in.avail) {
++        in.avail = in.left < sizeof(in.buf) ? in.left : sizeof(in.buf);
++        in.pos = 0;
++        if (in.avail == 0 ||
++            cyg_flash_read(in.addr, in.buf, in.avail, &err_addr) != CYG_FLASH_ERR_OK) {
++            in.avail = 0;
++            in.error = true;
++            return 0;
++        }
++        in.addr += in.avail;
++        in.left -= in.avail;
++    }
++    return in.buf[in.pos++];
++}
++
++static void
++normalize(void)
++{
++    if (in.range < (1u << 24)) {
++        in.range <<= 8;
++        in.code = (in.code << 8) | next_byte();
++    }
++}
++
++static int
++get_bit(prob_t *prob)
++{
++    cyg_uint32 bound;
++    int bit;
++
++    normalize();
++    bound = (in.range >> 11) * *prob;
++    if (in.code < bound) {
++        in.range = bound;
++        *prob += (2048 - *prob) >> 5;
++        bit = 0;
++    } else {
++        in.range -= bound;
++        in.code -= bound;
++        *prob -= *prob >> 5;
++        bit = 1;
++    }
++    return bit;
++}
++
++static cyg_uint32
++get_direct_bits(int num)
++{
++    cyg_uint32 res = 0;
++
++    while (num--) {
++        normalize();
++        in.range >>= 1;
++        res <<= 1;
++        if (in.code >= in.range) {
++            in.code -= in.range;
++            res |= 1;
++        }
++    }
++    return res;
++}
++
++static unsigned int
++get_tree(prob_t *tree, int bits)
++{
++    unsigned int m = 1;
++    int i;
++
++    for (i = 0;  i < bits;  i++)
++        m = (m << 1) | get_bit(&tree[m]);
++    return m - (1 << bits);
++}
++
++static unsigned int
++get_reverse_tree(prob_t *tree, int bits)
++{
++    unsigned int m = 1, sym = 0;
++    int i, bit;
++
++    for (i = 0;  i < bits;  i++) {
++        bit = get_bit(&tree[m]);
++        m = (m << 1) | bit;
++        sym |= bit << i;
++    }
++    return sym;
++}
++
++static unsigned int
++get_len(struct len_probs *lp, int pos_state)
++{
++    if (!get_bit(&lp->choice))
++        return get_tree(lp->low[pos_state], LEN_LOW_BITS);
++    if (!get_bit(&lp->choice2))
++        return 8 + get_tree(lp->mid[pos_state], LEN_LOW_BITS);
++    return 16 + get_tree(lp->high, LEN_HIGH_BITS);
++}
++
++static cyg_uint32
++get_distance(unsigned int len)
++{
++    unsigned int len_state = len < NUM_LEN_STATES ? len : NUM_LEN_STATES - 1;
++    unsigned int slot = get_tree(probs.pos_slot[len_state], 6);
++    cyg_uint32 dist;
++    int bits;
++
++    if (slot < 4)
++        return slot;
++
++    bits = (slot >> 1) - 1;
++    dist = (2 | (slot & 1)) << bits;
++    if (slot < END_POS_MODEL)
++        return dist + get_reverse_tree(probs.pos_special + dist - slot, bits);
++
++    dist += get_direct_bits(bits - ALIGN_BITS) << ALIGN_BITS;
++    return dist + get_reverse_tree(probs.align, ALIGN_BITS);
++}
++
++static void
++put_literal(unsigned char *out, unsigned long pos, int lc, int lp, int state,
++            cyg_uint32 rep0)
++{
++    unsigned int prev = pos ? out[pos - 1] : 0;
++    unsigned int ctx = ((pos & ((1 << lp) - 1)) << lc) + (prev >> (8 - lc));
++    prob_t *lit = &probs.literal[0x300 * ctx];
++    unsigned int sym = 1, match, match_bit, bit;
++
++    if (state >= 7) {
++        match = out[pos - rep0 - 1];
++        do {
++            match_bit = (match >> 7) & 1;
++            match <<= 1;
++            bit = get_bit(&lit[((1 + match_bit) << 8) + sym]);
++            sym = (sym << 1) | bit;
++        } while (match_bit == bit && sym < 0x100);
++    }
++    while (sym < 0x100)
++        sym = (sym << 1) | get_bit(&lit[sym]);
++    out[pos] = sym;
++}
++
++// Returns the size of the decompressed data or -1
++long
++lzma_load_flash(cyg_flashaddr_t addr, unsigned long len, unsigned char *out,
++                unsigned long max)
++{
++    cyg_uint32 rep0 = 0, rep1 = 0, rep2 = 0, rep3 = 0, dist;
++    unsigned int state = 0, pos_state, props, match_len, i;
++    unsigned long pos = 0, size = 0;
++    bool known_size = false;
++    prob_t *p;
++    int lc, lp, pb;
++
++    memset(&in, 0, sizeof(in));
++    in.addr = addr;
++    in.left = len;
++
++    props = next_byte();
++    lc = props % 9;
++    lp = (props / 9) % 5;
++    pb = props / 45;
++    if (props >= 9 * 5 * 5 || lc + lp > MAX_LCLP)
++        return -1;
++
++    for (i = 0;  i < 4;  i++)           // dictionary size, output is in RAM
++        next_byte();
++    for (i = 0;  i < 8;  i++) {
++        cyg_uint8 b = next_byte();
++
++        if (b != 0xff)
++            known_size = true;
++        if (i < 4)
++            size |= (unsigned long)b << (8 * i);
++    }
++    if (known_size && size > max)
++        return -1;
++
++    for (p = (prob_t *)&probs;  p < (prob_t *)(&probs + 1);  p++)
++        *p = PROB_INIT;
++
++    in.range = 0xffffffff;
++    for (i = 0;  i < 5;  i++)
++        in.code = (in.code << 8) | next_byte();
++
++    while (!in.error) {
++        if (known_size && pos == size)
++            return pos;
++
++        pos_state = pos & ((1 << pb) - 1);
++        if (!get_bit(&probs.is_match[state][pos_state])) {
++            if (pos >= max)
++                return -1;
++            put_literal(out, pos++, lc, lp, state, rep0);
++            state = state < 4 ? 0 : state < 10 ? state - 3 : state - 6;
++            continue;
++        }
++
++        if (!get_bit(&probs.is_rep[state])) {
++            rep3 = rep2;
++            rep2 = rep1;
++            rep1 = rep0;
++            match_len = get_len(&probs.len, pos_state);
++            state = state < 7 ? 7 : 10;
++            rep0 = get_distance(match_len);
++            if (rep0 == 0xffffffff)     // end marker
++                return known_size ? -1 : (long)pos;
++        } else {
++            if (pos == 0)
++                return -1;
++            if (!get_bit(&probs.is_rep_g0[state])) {
++                if (!get_bit(&probs.is_rep0_long[state][pos_state])) {
++                    if (pos >= max || rep0 >= pos)
++                        return -1;
++                    out[pos] = out[pos - rep0 - 1];
++                    pos++;
++                    state = state < 7 ? 9 : 11;
++                    continue;
++                }
++            } else {
++                if (!get_bit(&probs.is_rep_g1[state])) {
++                    dist = rep1;
++                } else {
++                    if (!get_bit(&probs.is_rep_g2[state])) {
++                        dist = rep2;
++                    } else {
++                        dist = rep3;
++                        rep3 = rep2;
++                    }
++                    rep2 = rep1;
++                }
++                rep1 = rep0;
++                rep0 = dist;
++            }
++            match_len = get_len(&probs.rep_len, pos_state);
++            state = state < 7 ? 8 : 11;
++        }
++
++        match_len += 2;
++        if (rep0 >= pos || match_len > max - pos)
++            return -1;
++        while (match_len--) {
++            out[pos] = out[pos - rep0 - 1];
++            pos++;
++        }
++    }
++    return -1;
++}
+diff --git a/packages/redboot/v3_0/src/lzma.h b/packages/redboot/v3_0/src/lzma.h
+new file mode 100644
+index 0000000..5de5887
+--- /dev/null
++++ b/packages/redboot/v3_0/src/lzma.h
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-2.0-or-later WITH eCos-exception-2.0
++// SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
++
++#ifndef CYGONCE_REDBOOT_LZMA_H
++#define CYGONCE_REDBOOT_LZMA_H
++
++long lzma_load_flash(cyg_flashaddr_t addr, unsigned long len,
++                     unsigned char *out, unsigned long max);
++
++#endif

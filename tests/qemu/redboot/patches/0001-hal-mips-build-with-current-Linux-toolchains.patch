@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 22:56:44 +0100
+Subject: [PATCH 1/5] hal/mips: build with current Linux toolchains
+
+The toolchains for Linux use other names for the object formats. Their
+libgcc is big endian only, so the few needed 64 bit helpers are added to
+the Malta HAL. GCC also requires a pointer for a computed goto.
+---
+ .../mips/malta/v3_0/cdl/hal_mips_malta.cdl    |  2 +-
+ .../hal/mips/malta/v3_0/include/plf_intr.h    |  2 +-
+ packages/hal/mips/malta/v3_0/src/libgcc.c     | 67 +++++++++++++++++++
+ .../hal/mips/mips32/v3_0/src/mips_mips32.ld   |  6 +-
+ 4 files changed, 72 insertions(+), 5 deletions(-)
+ create mode 100644 packages/hal/mips/malta/v3_0/src/libgcc.c
+
+diff --git a/packages/hal/mips/malta/v3_0/cdl/hal_mips_malta.cdl b/packages/hal/mips/malta/v3_0/cdl/hal_mips_malta.cdl
+index c802268..b9c2320 100644
+--- a/packages/hal/mips/malta/v3_0/cdl/hal_mips_malta.cdl
++++ b/packages/hal/mips/malta/v3_0/cdl/hal_mips_malta.cdl
+@@ -63,7 +63,7 @@ cdl_package CYGPKG_HAL_MIPS_MALTA {
+            The Malta HAL package should be used when targetting the
+            actual hardware."
+ 
+-    compile       hal_diag.c platform.S plf_misc.c ser16c550c.c smsc37m81x.c
++    compile       hal_diag.c libgcc.c platform.S plf_misc.c ser16c550c.c smsc37m81x.c
+ 
+     implements    CYGINT_HAL_DEBUG_GDB_STUBS
+     implements    CYGINT_HAL_DEBUG_GDB_STUBS_BREAK
+diff --git a/packages/hal/mips/malta/v3_0/include/plf_intr.h b/packages/hal/mips/malta/v3_0/include/plf_intr.h
+index 2ae3d2f..e3a4da2 100644
+--- a/packages/hal/mips/malta/v3_0/include/plf_intr.h
++++ b/packages/hal/mips/malta/v3_0/include/plf_intr.h
+@@ -299,7 +299,7 @@ extern void hal_malta_reset( void );
+ #define CYGHWR_HAL_RESET_DEFINED
+ #define HAL_PLATFORM_RESET()             hal_malta_reset()
+ 
+-#define HAL_PLATFORM_RESET_ENTRY 0xbfc00000
++#define HAL_PLATFORM_RESET_ENTRY ((void *)0xbfc00000)
+ 
+ #endif // CYGHWR_HAL_RESET_DEFINED
+ 
+diff --git a/packages/hal/mips/malta/v3_0/src/libgcc.c b/packages/hal/mips/malta/v3_0/src/libgcc.c
+new file mode 100644
+index 0000000..a830ce9
+--- /dev/null
++++ b/packages/hal/mips/malta/v3_0/src/libgcc.c
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: GPL-2.0-or-later WITH eCos-exception-2.0
++// SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
++//
++// 64 bit helpers which GCC expects in libgcc. The libgcc of the Linux
++// toolchains is big endian only and can't be linked.
++
++typedef unsigned long long u64;
++typedef long long s64;
++typedef unsigned int u32;
++
++static u64
++udivmod(u64 num, u64 den, u64 *rem)
++{
++    u64 quot = 0, r = 0;
++    int i;
++
++    for (i = 63;  i >= 0;  i--) {
++        r = (r << 1) | ((u32)(num >> 32) >> 31);
++        num <<= 1;
++        quot <<= 1;
++        if (r >= den) {
++            r -= den;
++            quot |= 1;
++        }
++    }
++    *rem = r;
++    return quot;
++}
++
++u64
++__udivdi3(u64 num, u64 den)
++{
++    u64 rem;
++
++    return udivmod(num, den, &rem);
++}
++
++u64
++__umoddi3(u64 num, u64 den)
++{
++    u64 rem;
++
++    udivmod(num, den, &rem);
++    return rem;
++}
++
++s64
++__ashrdi3(s64 val, int shift)
++{
++    union {
++        s64 ll;
++        struct {
++            u32 low;
++            int high;
++        } w;
++    } v;
++
++    v.ll = val;
++    if (shift >= 32) {
++        v.w.low = v.w.high >> (shift - 32);
++        v.w.high >>= 31;
++    } else if (shift > 0) {
++        v.w.low = (v.w.low >> shift) | ((u32)v.w.high << (32 - shift));
++        v.w.high >>= shift;
++    }
++    return v.ll;
++}
+diff --git a/packages/hal/mips/mips32/v3_0/src/mips_mips32.ld b/packages/hal/mips/mips32/v3_0/src/mips_mips32.ld
+index cba2173..72522a6 100644
+--- a/packages/hal/mips/mips32/v3_0/src/mips_mips32.ld
++++ b/packages/hal/mips/mips32/v3_0/src/mips_mips32.ld
+@@ -38,8 +38,8 @@
+ 
+ #include <pkgconf/system.h>
+ 
+-OUTPUT_FORMAT("elf32-bigmips", "elf32-bigmips",
+-              "elf32-littlemips")
++OUTPUT_FORMAT("elf32-tradbigmips", "elf32-tradbigmips",
++              "elf32-tradlittlemips")
+ /* The preprocessor defines mips, but we know we're mips :-) */
+ #undef mips
+ OUTPUT_ARCH(mips:isa32)
+@@ -50,7 +50,7 @@ ENTRY(reset_vector)
+ INPUT(extras.o)
+ #endif
+ #if (__GNUC__ >= 3)
+-GROUP(libtarget.a libgcc.a libsupc++.a)
++GROUP(libtarget.a)
+ #else
+ GROUP(libtarget.a libgcc.a)
+ #endif

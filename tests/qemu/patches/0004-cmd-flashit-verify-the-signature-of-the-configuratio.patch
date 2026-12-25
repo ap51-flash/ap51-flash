@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 18:25:11 +0100
+Subject: [PATCH] cmd: flashit: verify the signature of the configuration
+
+Devices with a public key must only accept firmware from its owner. The
+configuration lists the checksums of all files, so it is enough to sign
+the configuration.
+
+With CONFIG_CMD_FLASHIT_SIGNATURE, flashit reads the key block from the
+MTD partition CONFIG_CMD_FLASHIT_KEYS_MTD. When a key block is installed,
+it also downloads <cfgfile>.sig and stops unless a signature in it
+matches one of the keys. Without a key block, nothing changes.
+---
+ cmd/Kconfig   | 14 ++++++++++
+ cmd/flashit.c | 82 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 96 insertions(+)
+
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+index e7fcf535..8a8f8cab 100644
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -2297,6 +2297,20 @@ config CMD_FLASHIT_MTD
+ 	depends on CMD_FLASHIT
+ 	default "firmware"
+ 
++config CMD_FLASHIT_SIGNATURE
++	bool "flashit: require a signed configuration"
++	depends on CMD_FLASHIT && DM
++	select USIGN
++	help
++	  When the MTD partition CONFIG_CMD_FLASHIT_KEYS_MTD holds a key
++	  block, flashit also downloads <cfgfile>.sig. It only continues when
++	  a signature in it matches one of the keys.
++
++config CMD_FLASHIT_KEYS_MTD
++	string "MTD partition with the public keys for flashit"
++	depends on CMD_FLASHIT
++	default "keys"
++
+ config CMD_TFTPSRV
+ 	bool "tftpsrv"
+ 	depends on CMD_TFTPBOOT
+diff --git a/cmd/flashit.c b/cmd/flashit.c
+index db3ac7d0..e495877b 100644
+--- a/cmd/flashit.c
++++ b/cmd/flashit.c
+@@ -25,6 +25,11 @@
+  *   cmd_execute    command to run before the section is processed
+  *   cmd_success    command to run after all sections were flashed
+  *
++ * With CONFIG_CMD_FLASHIT_SIGNATURE and a key block in the MTD partition
++ * CONFIG_CMD_FLASHIT_KEYS_MTD, the configuration must have a valid
++ * signature block in <cfgfile>.sig. The files are then protected by the
++ * checksums in the configuration.
++ *
+  * Numbers are hexadecimal. All files are downloaded and checked before the
+  * first erase block is touched.
+  */
+@@ -47,10 +52,12 @@
+ #include <linux/sizes.h>
+ #include <u-boot/md5.h>
+ #include <u-boot/sha256.h>
++#include <u-boot/usign.h>
+ 
+ /* <tag>_start_addr must fit into an environment variable name */
+ #define FLASHIT_TAG_MAX		16
+ #define FLASHIT_RETRIES		3
++#define FLASHIT_KEYS_MAX	SZ_64K
+ 
+ struct flashit_section {
+ 	struct list_head list;
+@@ -311,6 +318,77 @@ static void flashit_env(const struct flashit_section *sec)
+ 	env_set(key, sec->checksum);
+ }
+ 
++/* return the installed key block, NULL when there is none */
++static void *flashit_keys(size_t *len)
++{
++	struct mtd_info *mtd;
++	size_t retlen;
++	void *keys;
++	int ret;
++
++	mtd = get_mtd_device_nm(CONFIG_CMD_FLASHIT_KEYS_MTD);
++	if (IS_ERR_OR_NULL(mtd))
++		return NULL;
++
++	*len = min_t(u64, mtd->size, FLASHIT_KEYS_MAX);
++	keys = malloc(*len);
++	if (!keys)
++		goto out;
++
++	ret = mtd_read(mtd, 0, *len, &retlen, keys);
++	if (ret || retlen != *len) {
++		free(keys);
++		keys = NULL;
++		goto out;
++	}
++
++	*len = usign_keys_size(keys, *len);
++	if (!*len) {
++		free(keys);
++		keys = NULL;
++	}
++
++out:
++	put_mtd_device(mtd);
++	return keys;
++}
++
++/* the signature of @name is loaded to @sig_addr */
++static int flashit_check_signature(const char *name, ulong addr, int size,
++				   ulong sig_addr)
++{
++	char sig_name[sizeof(net_boot_file_name)];
++	size_t keys_len;
++	void *keys;
++	int sig_size;
++	int ret;
++
++	if (!IS_ENABLED(CONFIG_CMD_FLASHIT_SIGNATURE))
++		return 0;
++
++	keys = flashit_keys(&keys_len);
++	if (!keys)
++		return 0;
++
++	snprintf(sig_name, sizeof(sig_name), "%s.sig", name);
++	sig_size = flashit_fetch(sig_addr, sig_name, NULL, NULL);
++	if (sig_size < 0) {
++		ret = sig_size;
++		goto out;
++	}
++
++	ret = usign_verify(keys, keys_len, map_sysmem(sig_addr, sig_size),
++			   sig_size, map_sysmem(addr, size), size);
++	if (ret)
++		printf("flashit: %s: invalid signature (%d)\n", name, ret);
++	else
++		printf("flashit: %s: valid signature\n", name);
++
++out:
++	free(keys);
++	return ret;
++}
++
+ static int flashit(struct mtd_info *mtd, ulong addr, const char *cfg_name,
+ 		   struct list_head *sections)
+ {
+@@ -327,6 +405,10 @@ static int flashit(struct mtd_info *mtd, ulong addr, const char *cfg_name,
+ 	/* one byte more for the NUL terminator of the configuration */
+ 	next = ALIGN(addr + size + 1, ARCH_DMA_MINALIGN);
+ 
++	ret = flashit_check_signature(cfg_name, addr, size, next);
++	if (ret)
++		return ret;
++
+ 	cfg = map_sysmem(addr, size + 1);
+ 	cfg[size] = '\0';
+ 

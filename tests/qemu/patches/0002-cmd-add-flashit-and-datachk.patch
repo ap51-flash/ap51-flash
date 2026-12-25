@@ -1,0 +1,605 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 18:23:53 +0100
+Subject: [PATCH] cmd: add flashit and datachk
+
+flashit is the firmware upgrade command of several Open Mesh, Plasma
+Cloud and Datto boot loaders. It downloads a configuration file
+(fwupgrade.cfg) via TFTP. Each section of the file names a file to
+download, its checksums and where to write it. All files are loaded and
+checked before the flash is touched. Then they are written to an MTD
+partition (CONFIG_CMD_FLASHIT_MTD).
+
+For sections with a checksize, flashit stores the flash offset, size and
+MD5 sum in the environment. datachk checks the flash against them later.
+---
+ cmd/Kconfig   |  16 ++
+ cmd/Makefile  |   1 +
+ cmd/flashit.c | 539 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 556 insertions(+)
+ create mode 100644 cmd/flashit.c
+
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+index ff90a870..e7fcf535 100644
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -2281,6 +2281,22 @@ config CMD_TFTPBOOT
+ 	help
+ 	  tftpboot - load file via network using TFTP protocol
+ 
++config CMD_FLASHIT
++	bool "flashit"
++	depends on CMD_TFTPBOOT && MTD
++	select MD5
++	select SHA256
++	help
++	  flashit downloads a firmware upgrade configuration and the files it
++	  lists via TFTP, checks them and writes them to flash. datachk checks
++	  the flashed data against the checksums flashit stored in the
++	  environment.
++
++config CMD_FLASHIT_MTD
++	string "MTD partition written by flashit"
++	depends on CMD_FLASHIT
++	default "firmware"
++
+ config CMD_TFTPSRV
+ 	bool "tftpsrv"
+ 	depends on CMD_TFTPBOOT
+diff --git a/cmd/Makefile b/cmd/Makefile
+index ce772e55..eb7104eb 100644
+--- a/cmd/Makefile
++++ b/cmd/Makefile
+@@ -86,6 +86,7 @@ obj-$(CONFIG_CMD_FDT) += fdt.o
+ obj-$(CONFIG_CMD_SQUASHFS) += sqfs.o
+ obj-$(CONFIG_CMD_SELECT_FONT) += font.o
+ obj-$(CONFIG_CMD_FLASH) += flash.o
++obj-$(CONFIG_CMD_FLASHIT) += flashit.o
+ obj-$(CONFIG_CMD_FPGA) += fpga.o
+ obj-$(CONFIG_CMD_FPGAD) += fpgad.o
+ obj-$(CONFIG_CMD_FS_GENERIC) += fs.o
+diff --git a/cmd/flashit.c b/cmd/flashit.c
+new file mode 100644
+index 00000000..db3ac7d0
+--- /dev/null
++++ b/cmd/flashit.c
+@@ -0,0 +1,539 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * flashit - download the files of a firmware upgrade via TFTP and flash them
++ *
++ * The upgrade is described by a configuration file (usually fwupgrade.cfg)
++ * with one section per flash area:
++ *
++ *   [kernel]
++ *   filename=kernel
++ *   filemd5sum=0123456789abcdef0123456789abcdef
++ *   flashaddr=0x0
++ *   checksize=0x0
++ *
++ * Keys of a section:
++ *
++ *   filename       file to download; a section without it only runs commands
++ *   filemd5sum     expected MD5 sum of the file
++ *   filesha256sum  expected SHA-256 sum of the file
++ *   flashaddr      offset in the flash partition, aligned to an erase block
++ *   dataoffset     offset of the data to flash in the file (default 0)
++ *   datasize       size of the data to flash (default: rest of the file)
++ *   checksize      store <tag>_start_addr, <tag>_size and <tag>_checksum
++ *                  for datachk; 0 checks all flashed data
++ *   md5sum         store this value as <tag>_checksum
++ *   cmd_execute    command to run before the section is processed
++ *   cmd_success    command to run after all sections were flashed
++ *
++ * Numbers are hexadecimal. All files are downloaded and checked before the
++ * first erase block is touched.
++ */
++
++#include <command.h>
++#include <console.h>
++#include <cpu_func.h>
++#include <env.h>
++#include <image.h>
++#include <malloc.h>
++#include <mapmem.h>
++#include <mtd.h>
++#include <net.h>
++#include <vsprintf.h>
++#include <asm/cache.h>
++#include <linux/err.h>
++#include <linux/kernel.h>
++#include <linux/linux_string.h>
++#include <linux/list.h>
++#include <linux/sizes.h>
++#include <u-boot/md5.h>
++#include <u-boot/sha256.h>
++
++/* <tag>_start_addr must fit into an environment variable name */
++#define FLASHIT_TAG_MAX		16
++#define FLASHIT_RETRIES		3
++
++struct flashit_section {
++	struct list_head list;
++	const char *tag;
++	const char *filename;
++	const char *filemd5sum;
++	const char *filesha256sum;
++	const char *md5sum;
++	const char *cmd_execute;
++	const char *cmd_success;
++	ulong flashaddr;
++	ulong dataoffset;
++	ulong datasize;
++	long checksize;
++	ulong load_addr;
++	ulong load_size;
++	char checksum[MD5_SUM_LEN * 2 + 1];
++};
++
++static void flashit_hex(char *out, const u8 *digest, size_t len)
++{
++	size_t i;
++
++	for (i = 0; i < len; i++)
++		sprintf(&out[i * 2], "%02x", digest[i]);
++}
++
++static void flashit_md5(char *out, ulong addr, ulong size)
++{
++	u8 digest[MD5_SUM_LEN];
++
++	md5_wd(map_sysmem(addr, size), size, digest, MD5_DEF_CHUNK_SZ);
++	flashit_hex(out, digest, sizeof(digest));
++}
++
++static void flashit_sha256(char *out, ulong addr, ulong size)
++{
++	u8 digest[SHA256_SUM_LEN];
++
++	sha256_csum_wd(map_sysmem(addr, size), size, digest, CHUNKSZ_SHA256);
++	flashit_hex(out, digest, sizeof(digest));
++}
++
++static int flashit_tftp(ulong addr, const char *name)
++{
++	image_load_addr = addr;
++	copy_filename(net_boot_file_name, name, sizeof(net_boot_file_name));
++
++	if (net_loop(TFTPGET) <= 0 || !net_boot_file_size)
++		return -EIO;
++
++	flush_cache(addr, net_boot_file_size);
++	return net_boot_file_size;
++}
++
++/* download @name to @addr and check its MD5 and SHA-256 sum, if given */
++static int flashit_fetch(ulong addr, const char *name, const char *md5,
++			 const char *sha256)
++{
++	char sum[SHA256_SUM_LEN * 2 + 1];
++	int retry;
++	int size;
++
++	for (retry = 0; retry < FLASHIT_RETRIES; retry++) {
++		if (retry) {
++			if (had_ctrlc())
++				return -EINTR;
++			printf("flashit: retrying %s\n", name);
++		}
++
++		size = flashit_tftp(addr, name);
++		if (size < 0)
++			continue;
++
++		if (md5) {
++			flashit_md5(sum, addr, size);
++			if (strcasecmp(sum, md5)) {
++				printf("flashit: %s: MD5 sum mismatch\n", name);
++				continue;
++			}
++		}
++
++		if (sha256) {
++			flashit_sha256(sum, addr, size);
++			if (strcasecmp(sum, sha256)) {
++				printf("flashit: %s: SHA-256 sum mismatch\n", name);
++				continue;
++			}
++		}
++
++		return size;
++	}
++
++	printf("flashit: failed to load %s\n", name);
++	return -EIO;
++}
++
++static void flashit_set(struct flashit_section *sec, const char *key,
++			const char *val)
++{
++	if (!strcmp(key, "filename"))
++		sec->filename = val;
++	else if (!strcmp(key, "filemd5sum"))
++		sec->filemd5sum = val;
++	else if (!strcmp(key, "filesha256sum"))
++		sec->filesha256sum = val;
++	else if (!strcmp(key, "md5sum"))
++		sec->md5sum = val;
++	else if (!strcmp(key, "cmd_execute"))
++		sec->cmd_execute = val;
++	else if (!strcmp(key, "cmd_success"))
++		sec->cmd_success = val;
++	else if (!strcmp(key, "flashaddr"))
++		sec->flashaddr = hextoul(val, NULL);
++	else if (!strcmp(key, "dataoffset"))
++		sec->dataoffset = hextoul(val, NULL);
++	else if (!strcmp(key, "datasize"))
++		sec->datasize = hextoul(val, NULL);
++	else if (!strcmp(key, "checksize"))
++		sec->checksize = hextoul(val, NULL);
++}
++
++/* split @cfg in place into sections; unknown keys are ignored */
++static int flashit_parse(char *cfg, struct list_head *sections)
++{
++	struct flashit_section *sec = NULL;
++	char *next = cfg;
++	char *line;
++	char *val;
++	char *end;
++
++	while ((line = strsep(&next, "\n"))) {
++		line = strim(line);
++
++		if (*line == '[') {
++			end = strchr(line, ']');
++			if (!end || end == line + 1 ||
++			    end - line - 1 > FLASHIT_TAG_MAX) {
++				printf("flashit: invalid section '%s'\n", line);
++				return -EINVAL;
++			}
++			*end = '\0';
++
++			sec = calloc(1, sizeof(*sec));
++			if (!sec)
++				return -ENOMEM;
++
++			sec->tag = line + 1;
++			sec->checksize = -1;
++			list_add_tail(&sec->list, sections);
++			continue;
++		}
++
++		val = strchr(line, '=');
++		if (!sec || !val)
++			continue;
++
++		*val++ = '\0';
++		flashit_set(sec, strim(line), strim(val));
++	}
++
++	return 0;
++}
++
++/* download the file of @sec to @addr and check where its data goes */
++static int flashit_load(struct mtd_info *mtd, struct flashit_section *sec,
++			ulong addr)
++{
++	ulong erase_size;
++	int size;
++
++	size = flashit_fetch(addr, sec->filename, sec->filemd5sum,
++			     sec->filesha256sum);
++	if (size < 0)
++		return size;
++
++	sec->load_addr = addr;
++	sec->load_size = size;
++
++	if (sec->dataoffset > sec->load_size) {
++		printf("flashit: %s: data offset beyond the file\n", sec->tag);
++		return -EINVAL;
++	}
++
++	if (!sec->datasize)
++		sec->datasize = sec->load_size - sec->dataoffset;
++
++	if (!sec->datasize || sec->datasize > sec->load_size - sec->dataoffset) {
++		printf("flashit: %s: invalid data size\n", sec->tag);
++		return -EINVAL;
++	}
++
++	erase_size = round_up(sec->datasize, mtd->erasesize);
++	if (sec->flashaddr % mtd->erasesize || sec->flashaddr >= mtd->size ||
++	    erase_size > mtd->size - sec->flashaddr) {
++		printf("flashit: %s: 0x%lx bytes at 0x%lx don't fit into %s\n",
++		       sec->tag, sec->datasize, sec->flashaddr, mtd->name);
++		return -EINVAL;
++	}
++
++	if (sec->checksize == 0 ||
++	    (sec->checksize > 0 && (ulong)sec->checksize > sec->datasize))
++		sec->checksize = sec->datasize;
++
++	if (sec->md5sum)
++		strlcpy(sec->checksum, sec->md5sum, sizeof(sec->checksum));
++	else if (sec->checksize > 0)
++		flashit_md5(sec->checksum, sec->load_addr + sec->dataoffset,
++			    sec->checksize);
++
++	return 0;
++}
++
++static int flashit_write(struct mtd_info *mtd, struct flashit_section *sec)
++{
++	struct erase_info erase = {
++		.mtd = mtd,
++		.addr = sec->flashaddr,
++		.len = round_up(sec->datasize, mtd->erasesize),
++	};
++	const void *data;
++	size_t retlen;
++	int ret;
++
++	printf("flashit: %s: writing 0x%lx bytes to %s at 0x%lx\n", sec->tag,
++	       sec->datasize, mtd->name, sec->flashaddr);
++
++	ret = mtd_erase(mtd, &erase);
++	if (ret) {
++		printf("flashit: %s: erase failed (%d)\n", sec->tag, ret);
++		return ret;
++	}
++
++	data = map_sysmem(sec->load_addr + sec->dataoffset, sec->datasize);
++	ret = mtd_write(mtd, sec->flashaddr, sec->datasize, &retlen, data);
++	if (ret || retlen != sec->datasize) {
++		printf("flashit: %s: write failed (%d)\n", sec->tag, ret);
++		return ret ? ret : -EIO;
++	}
++
++	return 0;
++}
++
++static void flashit_env(const struct flashit_section *sec)
++{
++	char key[FLASHIT_TAG_MAX + sizeof("_start_addr")];
++	char val[sizeof("0x") + sizeof(ulong) * 2];
++
++	snprintf(key, sizeof(key), "%s_start_addr", sec->tag);
++	snprintf(val, sizeof(val), "0x%08lx", sec->flashaddr);
++	env_set(key, val);
++
++	snprintf(key, sizeof(key), "%s_size", sec->tag);
++	snprintf(val, sizeof(val), "0x%08lx", (ulong)sec->checksize);
++	env_set(key, val);
++
++	snprintf(key, sizeof(key), "%s_checksum", sec->tag);
++	env_set(key, sec->checksum);
++}
++
++static int flashit(struct mtd_info *mtd, ulong addr, const char *cfg_name,
++		   struct list_head *sections)
++{
++	struct flashit_section *sec;
++	ulong next;
++	char *cfg;
++	int size;
++	int ret;
++
++	size = flashit_fetch(addr, cfg_name, NULL, NULL);
++	if (size < 0)
++		return size;
++
++	/* one byte more for the NUL terminator of the configuration */
++	next = ALIGN(addr + size + 1, ARCH_DMA_MINALIGN);
++
++	cfg = map_sysmem(addr, size + 1);
++	cfg[size] = '\0';
++
++	ret = flashit_parse(cfg, sections);
++	if (ret)
++		return ret;
++
++	list_for_each_entry(sec, sections, list) {
++		if (sec->cmd_execute)
++			run_command(sec->cmd_execute, 0);
++
++		if (!sec->filename)
++			continue;
++
++		ret = flashit_load(mtd, sec, next);
++		if (ret)
++			return ret;
++
++		next = ALIGN(next + sec->load_size, ARCH_DMA_MINALIGN);
++	}
++
++	list_for_each_entry(sec, sections, list) {
++		if (!sec->filename)
++			continue;
++
++		ret = flashit_write(mtd, sec);
++		if (ret)
++			return ret;
++
++		if (sec->checksize >= 0)
++			flashit_env(sec);
++	}
++
++	printf("flashit: done\n");
++
++	list_for_each_entry(sec, sections, list) {
++		if (sec->cmd_success)
++			run_command(sec->cmd_success, 0);
++	}
++
++	return 0;
++}
++
++static struct mtd_info *flashit_get_mtd(const char *name)
++{
++	struct mtd_info *mtd;
++
++	mtd_probe_devices();
++
++	mtd = get_mtd_device_nm(name);
++	if (IS_ERR_OR_NULL(mtd)) {
++		printf("flashit: MTD partition '%s' not found\n", name);
++		return NULL;
++	}
++
++	return mtd;
++}
++
++static int do_flashit(struct cmd_tbl *cmdtp, int flag, int argc,
++		      char *const argv[])
++{
++	struct flashit_section *sec, *tmp;
++	LIST_HEAD(sections);
++	struct mtd_info *mtd;
++	char *netretry;
++	ulong addr;
++	int ret;
++
++	if (argc != 3)
++		return CMD_RET_USAGE;
++
++	addr = hextoul(argv[1], NULL);
++
++	mtd = flashit_get_mtd(CONFIG_CMD_FLASHIT_MTD);
++	if (!mtd)
++		return CMD_RET_FAILURE;
++
++	/* flashit retries on its own, so fail each transfer only once */
++	netretry = env_get("netretry");
++	if (netretry)
++		netretry = strdup(netretry);
++	env_set("netretry", "no");
++
++	ret = flashit(mtd, addr, argv[2], &sections);
++
++	env_set("netretry", netretry);
++	free(netretry);
++	put_mtd_device(mtd);
++
++	list_for_each_entry_safe(sec, tmp, &sections, list) {
++		list_del(&sec->list);
++		free(sec);
++	}
++
++	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(
++	flashit, 3, 0, do_flashit,
++	"download a firmware upgrade via TFTP and write it to flash",
++	"loadaddr cfgfile\n"
++	"    - load cfgfile and the files it lists to loadaddr and write them\n"
++	"      to the MTD partition " CONFIG_CMD_FLASHIT_MTD
++);
++
++static int datachk(struct mtd_info *mtd, const char *tag, u8 *buf,
++		   size_t buf_len)
++{
++	char key[FLASHIT_TAG_MAX + sizeof("_start_addr")];
++	char sum[MD5_SUM_LEN * 2 + 1];
++	u8 digest[MD5_SUM_LEN];
++	const char *expected;
++	MD5Context ctx;
++	ulong addr;
++	ulong size;
++	size_t retlen;
++	size_t len;
++	int ret;
++
++	if (strlen(tag) > FLASHIT_TAG_MAX) {
++		printf("datachk: invalid tag '%s'\n", tag);
++		return -EINVAL;
++	}
++
++	snprintf(key, sizeof(key), "%s_start_addr", tag);
++	addr = env_get_hex(key, ULONG_MAX);
++
++	snprintf(key, sizeof(key), "%s_size", tag);
++	size = env_get_hex(key, ULONG_MAX);
++
++	snprintf(key, sizeof(key), "%s_checksum", tag);
++	expected = env_get(key);
++
++	if (addr == ULONG_MAX || size == ULONG_MAX || !expected) {
++		printf("datachk: %s: no checksum stored\n", tag);
++		return -ENOENT;
++	}
++
++	if (addr >= mtd->size || size > mtd->size - addr) {
++		printf("datachk: %s: outside of %s\n", tag, mtd->name);
++		return -EINVAL;
++	}
++
++	MD5Init(&ctx);
++	while (size) {
++		len = min_t(ulong, size, buf_len);
++		ret = mtd_read(mtd, addr, len, &retlen, buf);
++		if (ret || retlen != len) {
++			printf("datachk: %s: read failed (%d)\n", tag, ret);
++			return ret ? ret : -EIO;
++		}
++
++		MD5Update(&ctx, buf, len);
++		addr += len;
++		size -= len;
++	}
++	MD5Final(digest, &ctx);
++	flashit_hex(sum, digest, sizeof(digest));
++
++	if (strcasecmp(sum, expected)) {
++		printf("datachk: %s: checksum mismatch (%s != %s)\n", tag, sum,
++		       expected);
++		return -EBADMSG;
++	}
++
++	printf("datachk: %s: OK\n", tag);
++	return 0;
++}
++
++static int do_datachk(struct cmd_tbl *cmdtp, int flag, int argc,
++		      char *const argv[])
++{
++	struct mtd_info *mtd;
++	char *tags, *next;
++	char *tag;
++	u8 *buf;
++	int ret = -ENOMEM;
++
++	if (argc != 2)
++		return CMD_RET_USAGE;
++
++	mtd = flashit_get_mtd(CONFIG_CMD_FLASHIT_MTD);
++	if (!mtd)
++		return CMD_RET_FAILURE;
++
++	tags = strdup(argv[1]);
++	buf = malloc(SZ_64K);
++	if (!tags || !buf)
++		goto out;
++
++	next = tags;
++	while ((tag = strsep(&next, ","))) {
++		ret = datachk(mtd, tag, buf, SZ_64K);
++		if (ret)
++			break;
++	}
++
++out:
++	free(buf);
++	free(tags);
++	put_mtd_device(mtd);
++
++	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(
++	datachk, 2, 0, do_datachk,
++	"check flashed data against the checksums stored by flashit",
++	"tag[,tag...]"
++);
