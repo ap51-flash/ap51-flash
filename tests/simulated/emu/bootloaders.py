@@ -164,6 +164,7 @@ class UbntTftpServerDevice(Device):
         lose_acks=(),
         flash_time=10.5,
         early_arp=None,
+        reject_image=False,
         **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
@@ -171,6 +172,7 @@ class UbntTftpServerDevice(Device):
         # ap51-flash only takes an ARP as reboot after 10 s of silence
         self.flash_time = flash_time
         self.early_arp = early_arp
+        self.reject_image = reject_image
         self.lose_acks = set(lose_acks)
         self.filename = None
         self.mode = None
@@ -264,6 +266,14 @@ class UbntTftpServerDevice(Device):
             self.sleep(self.early_arp, auto_reply=False)
             self.log("early ARP")
             self.send_arp(pk.ARPOP_REQUEST, self.ip, spa=self.ip)
+
+        if self.reject_image:
+            # never silent for 10 s, but still there 10 s after the upload
+            for _ in range(5):
+                self.sleep(3, auto_reply=False)
+                self.log("ARP after rejected image")
+                self.send_arp(pk.ARPOP_REQUEST, self.ip, spa=self.ip)
+            return
 
         # writing flash, nothing is answered
         self.answer_arp = False
@@ -562,10 +572,12 @@ class NetconsoleDevice(Device):
         server_ip="192.168.1.2",
         filename="firmware.bin",
         arp_timeout=10,
+        arp_after_upload=False,
         **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
         self.arp_timeout = arp_timeout
+        self.arp_after_upload = arp_after_upload
         self.server_ip = pk.ip(server_ip)
         self.filename = filename
         self.commands = []
@@ -606,6 +618,10 @@ class NetconsoleDevice(Device):
             "our IP address is 192.168.1.1\n"
         )
         self.data = self.tftp_get(self.server_mac, self.server_ip, self.filename)
+        if self.arp_after_upload:
+            # new U-Boot versions do this whenever the environment changes, the
+            # download sets $filesize
+            self.server_mac = self.arp_resolve(self.server_ip)
         self.console("Erasing flash...\n")
         self.sleep(0.2)
         self.console("DONE!\n")

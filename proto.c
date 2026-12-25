@@ -15,6 +15,7 @@
 #include "router_images.h"
 #include "router_redboot.h"
 #include "router_tftp_client.h"
+#include "router_tftp_server.h"
 #include "router_netconsole.h"
 #include "router_types.h"
 #include "socket.h"
@@ -239,6 +240,13 @@ static void handle_arp_packet(const char *packet_buff, int packet_buff_len,
 		break;
 	case NODE_STATUS_RESET_SENT:
 	case NODE_STATUS_FINISHED:
+		/* the boot loader may still be there, see
+		 * tftp_server_flash_completed()
+		 */
+		if (node->flash_mode == FLASH_MODE_TFTP_SERVER &&
+		    !tftp_server_flash_completed(node))
+			break;
+
 		if (node->flash_mode != FLASH_MODE_NETCONSOLE) {
 			fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: flash complete. Device ready to unplug.\n",
 				node->his_mac_addr[0], node->his_mac_addr[1],
@@ -249,7 +257,18 @@ static void handle_arp_packet(const char *packet_buff, int packet_buff_len,
 #if defined(CLEAR_SCREEN)
 			num_nodes_flashed++;
 #endif
+			break;
 		}
+
+		/* the router may have to resolve our address again to report
+		 * the result on the netconsole
+		 */
+		if (ntohs(arphdr->ea_hdr.ar_op) != ARPOP_REQUEST)
+			break;
+
+		arp_rep_send(node->our_mac_addr, arphdr->arp_sha,
+			     load_ip_addr(arphdr->arp_tpa),
+			     load_ip_addr(arphdr->arp_spa));
 		break;
 	case NODE_STATUS_REBOOTED:
 	case NODE_STATUS_NO_FLASH:
@@ -373,6 +392,11 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 										FLASH_PAGE_SIZE) * FLASH_PAGE_SIZE;
 				node->image_state.offset = 0;
 
+				/* no read request marks this transfer as
+				 * globally counted in server mode
+				 */
+				node->image_state.count_globally = 1;
+
 				fprintf(stderr, "[%02x:%02x:%02x:%02x:%02x:%02x]: %s: connection to tftp server established - uploading %i blocks ...\n",
 					node->his_mac_addr[0],
 					node->his_mac_addr[1],
@@ -435,6 +459,8 @@ static void handle_udp_packet(const char *packet_buff, int packet_buff_len,
 						router_images_close_path(node);
 						if (node->flash_mode == FLASH_MODE_TFTP_CLIENT)
 							tftp_client_flash_time_set(node);
+						else if (node->flash_mode == FLASH_MODE_TFTP_SERVER)
+							tftp_server_flash_time_set(node);
 						node->status = NODE_STATUS_FINISHED;
 						break;
 					case FLASH_MODE_REDBOOT:
