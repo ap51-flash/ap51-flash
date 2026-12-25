@@ -1,0 +1,310 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 22:56:44 +0100
+Subject: [PATCH 2/5] devs/flash/malta: add driver for the flash in QEMU
+
+The Intel 28Fxxx driver doesn't know the ID of the flash in QEMU. ap51-flash
+also expects the flash at the addresses of the Atheros boards. The new driver
+maps the 4 MB CFI flash to 0xbfc00000.
+
+QEMU has no 8 MB flash for this board. When the RedBoot image ends with a
+magic word, 8 MB of the RAM at 0xa8000000 are used as flash instead.
+---
+ .../flash/mips/malta/v3_0/cdl/flash_malta.cdl |  13 +-
+ .../mips/malta/v3_0/src/mips_malta_flash.c    | 238 +++++++++++++-----
+ packages/ecos.db                              |   2 -
+ 3 files changed, 179 insertions(+), 74 deletions(-)
+
+diff --git a/packages/devs/flash/mips/malta/v3_0/cdl/flash_malta.cdl b/packages/devs/flash/mips/malta/v3_0/cdl/flash_malta.cdl
+index 7fb3685..11165c8 100644
+--- a/packages/devs/flash/mips/malta/v3_0/cdl/flash_malta.cdl
++++ b/packages/devs/flash/mips/malta/v3_0/cdl/flash_malta.cdl
+@@ -54,15 +54,8 @@ cdl_package CYGPKG_DEVS_FLASH_MALTA {
+     active_if	  CYGPKG_IO_FLASH
+     requires	  CYGPKG_HAL_MIPS_MALTA
+ 
+-    compile       mips_malta_flash.c
++    implements    CYGHWR_IO_FLASH_DEVICE
++    implements    CYGHWR_IO_FLASH_INDIRECT_READS
+ 
+-    # Arguably this should do in the generic package
+-    # but then there is a logic loop so you can never enable it.
+-    cdl_interface CYGINT_DEVS_FLASH_INTEL_28FXXX_REQUIRED {
+-        display   "Generic Intel FlashFile driver required"
+-    }
+-
+-    implements    CYGINT_DEVS_FLASH_INTEL_28FXXX_REQUIRED
+-
+-    requires      CYGHWR_DEVS_FLASH_INTEL_28F160S5
++    compile       -library=libextras.a mips_malta_flash.c
+ }
+diff --git a/packages/devs/flash/mips/malta/v3_0/src/mips_malta_flash.c b/packages/devs/flash/mips/malta/v3_0/src/mips_malta_flash.c
+index 830a33b..d7a14c4 100644
+--- a/packages/devs/flash/mips/malta/v3_0/src/mips_malta_flash.c
++++ b/packages/devs/flash/mips/malta/v3_0/src/mips_malta_flash.c
+@@ -1,69 +1,183 @@
+-//==========================================================================
++// SPDX-License-Identifier: GPL-2.0-or-later WITH eCos-exception-2.0
++// SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
+ //
+-//      mips_malta_flash.c
++// Flash of the QEMU Malta board, at the addresses of the Atheros boards which
++// ap51-flash supports:
+ //
+-//      Flash programming for Intel FlashFile devices on MIPS Malta board
+-//
+-//==========================================================================
+-// ####ECOSGPLCOPYRIGHTBEGIN####                                            
+-// -------------------------------------------                              
+-// This file is part of eCos, the Embedded Configurable Operating System.   
+-// Copyright (C) 1998, 1999, 2000, 2001, 2002 Free Software Foundation, Inc.
+-//
+-// eCos is free software; you can redistribute it and/or modify it under    
+-// the terms of the GNU General Public License as published by the Free     
+-// Software Foundation; either version 2 or (at your option) any later      
+-// version.                                                                 
+-//
+-// eCos is distributed in the hope that it will be useful, but WITHOUT      
+-// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or    
+-// FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License    
+-// for more details.                                                        
+-//
+-// You should have received a copy of the GNU General Public License        
+-// along with eCos; if not, write to the Free Software Foundation, Inc.,    
+-// 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.            
+-//
+-// As a special exception, if other files instantiate templates or use      
+-// macros or inline functions from this file, or you compile this file      
+-// and link it with other works to produce a work based on this file,       
+-// this file does not by itself cause the resulting work to be covered by   
+-// the GNU General Public License. However the source code for this file    
+-// must still be made available in accordance with section (3) of the GNU   
+-// General Public License v2.                                               
+-//
+-// This exception does not invalidate any other reasons why a work based    
+-// on this file might be covered by the GNU General Public License.         
+-// -------------------------------------------                              
+-// ####ECOSGPLCOPYRIGHTEND####                                              
+-//==========================================================================
+-//#####DESCRIPTIONBEGIN####
+-//
+-// Author(s):    jskov
+-// Contributors: jskov
+-// Date:         2001-03-21
+-// Purpose:      
+-// Description:  
+-//              
+-//####DESCRIPTIONEND####
+-//
+-//==========================================================================
++//  * 4 MB at 0xbfc00000, the CFI flash of the board
++//  * 8 MB at 0xa8000000, emulated in RAM. QEMU has no larger flash for this
++//    board. It is used when the last word of the RedBoot image in the CFI
++//    flash is RAM_FLASH_MAGIC, and needs more than 136 MB RAM.
+ 
+-//--------------------------------------------------------------------------
+-// Device properties
++#include <pkgconf/system.h>
++#include <pkgconf/redboot.h>
++#include <string.h>
++#include <cyg/infra/cyg_type.h>
++#include <cyg/hal/hal_io.h>
++#define _FLASH_PRIVATE_
++#define CYGNUM_FLASH_INTERLEAVE 2
++#define CYGNUM_FLASH_WIDTH      16
++#define CYGNUM_FLASH_BLANK      1
++#include <cyg/io/flash.h>
++#include <cyg/io/flash_dev.h>
+ 
+-// We use the two Intel FlashFile 28F160 parts on the Malta board.
+-#define CYGNUM_FLASH_INTERLEAVE	(2)
+-#define CYGNUM_FLASH_SERIES	(1)
+-#define CYGNUM_FLASH_WIDTH      (16)
+-#define CYGNUM_FLASH_BASE 	(0xbe000000u)
++#define BLOCK_SIZE     0x10000
++#define BUFFER_SIZE    2048
+ 
+-//--------------------------------------------------------------------------
+-// Platform specific extras
++#define CFI_FLASH_BASE 0xbfc00000u
++// The boot window at 0xbfc00000 is a read-only copy in QEMU
++#define CFI_DEV_BASE   0xbe000000u
++#define CFI_BLOCKS     64
+ 
+-//--------------------------------------------------------------------------
+-// Now include the driver code.
+-#include "cyg/io/flash_28fxxx.inl"
++#define RAM_FLASH_BASE 0xa8000000u
++#define RAM_BLOCKS     128
++#define RAM_FLASH_MAGIC 0x384d4221u
+ 
+-// ------------------------------------------------------------------------
+-// EOF mips_malta_flash.c
++#define CMD(k)         FLASHWORD(k)
++#define STATUS_READY   FLASHWORD(0x80)
++#define STATUS_ERROR   FLASHWORD(0x3a)
++#define POLL_TIMEOUT   50000000
++
++typedef volatile flash_data_t *flash_ptr_t;
++
++static cyg_flash_block_info_t malta_block_info[1] = {
++    { BLOCK_SIZE, CFI_BLOCKS }
++};
++
++static bool
++in_ram(struct cyg_flash_dev *dev)
++{
++    return dev->start == RAM_FLASH_BASE;
++}
++
++static cyg_uint8 *
++dev_addr(struct cyg_flash_dev *dev, cyg_flashaddr_t addr)
++{
++    if (in_ram(dev))
++        return (cyg_uint8 *)addr;
++    return (cyg_uint8 *)(addr - CFI_FLASH_BASE + CFI_DEV_BASE);
++}
++
++static int
++cfi_wait(flash_ptr_t p, int err)
++{
++    flash_data_t status;
++    int timeout = POLL_TIMEOUT;
++
++    do {
++        status = *p;
++    } while ((status & STATUS_READY) != STATUS_READY && --timeout);
++
++    *p = CMD(0x50);     // clear status
++    *p = CMD(0xff);     // read array
++
++    if (!timeout)
++        return CYG_FLASH_ERR_DRV_TIMEOUT;
++    return (status & STATUS_ERROR) ? err : CYG_FLASH_ERR_OK;
++}
++
++static int
++malta_flash_init(struct cyg_flash_dev *dev)
++{
++    cyg_uint32 magic;
++
++    HAL_READ_UINT32(CFI_DEV_BASE + CYGBLD_REDBOOT_MIN_IMAGE_SIZE - 4, magic);
++    if (magic == RAM_FLASH_MAGIC) {
++        malta_block_info[0].blocks = RAM_BLOCKS;
++        dev->start = RAM_FLASH_BASE;
++    }
++    dev->end = dev->start + malta_block_info[0].blocks * BLOCK_SIZE - 1;
++    return CYG_FLASH_ERR_OK;
++}
++
++static int
++malta_flash_erase_block(struct cyg_flash_dev *dev, cyg_flashaddr_t block)
++{
++    flash_ptr_t p = (flash_ptr_t)dev_addr(dev, block);
++
++    if (in_ram(dev)) {
++        memset((void *)p, 0xff, BLOCK_SIZE);
++        return CYG_FLASH_ERR_OK;
++    }
++
++    *p = CMD(0x20);
++    *p = CMD(0xd0);
++    return cfi_wait(p, CYG_FLASH_ERR_ERASE);
++}
++
++static int
++malta_flash_program(struct cyg_flash_dev *dev, cyg_flashaddr_t base,
++                    const void *data, size_t len)
++{
++    cyg_uint8 *dst = dev_addr(dev, base);
++    const cyg_uint8 *src = data;
++    flash_ptr_t p;
++    flash_data_t word;
++    size_t off, n, words;
++    int stat;
++
++    off = (CYG_ADDRWORD)dst % sizeof(word);
++    p = (flash_ptr_t)(dst - off);
++
++    while (len > 0) {
++        // up to the end of the write buffer
++        words = (BUFFER_SIZE - (CYG_ADDRWORD)p % BUFFER_SIZE) / sizeof(word);
++        n = (off + len + sizeof(word) - 1) / sizeof(word);
++        if (words > n)
++            words = n;
++
++        dst = (cyg_uint8 *)p;
++        if (!in_ram(dev)) {
++            *p = CMD(0xe8);
++            // QEMU handles both chips as one with 32 bit
++            *p = words - 1;
++        }
++
++        while (words--) {
++            n = sizeof(word) - off;
++            if (n > len)
++                n = len;
++            word = FLASH_BlankValue;
++            memcpy((cyg_uint8 *)&word + off, src, n);
++            src += n;
++            len -= n;
++            off = 0;
++
++            // flash can only clear bits
++            if (in_ram(dev))
++                *p &= word;
++            else
++                *p = word;
++            p++;
++        }
++
++        if (!in_ram(dev)) {
++            *(flash_ptr_t)dst = CMD(0xd0);
++            stat = cfi_wait((flash_ptr_t)dst, CYG_FLASH_ERR_PROGRAM);
++            if (stat != CYG_FLASH_ERR_OK)
++                return stat;
++        }
++    }
++    return CYG_FLASH_ERR_OK;
++}
++
++static int
++malta_flash_read(struct cyg_flash_dev *dev, const cyg_flashaddr_t base,
++                 void *data, size_t len)
++{
++    memcpy(data, dev_addr(dev, base), len);
++    return CYG_FLASH_ERR_OK;
++}
++
++static CYG_FLASH_FUNS(malta_flash_funs,
++                      malta_flash_init,
++                      cyg_flash_devfn_query_nop,
++                      malta_flash_erase_block,
++                      malta_flash_program,
++                      malta_flash_read,
++                      cyg_flash_devfn_lock_nop,
++                      cyg_flash_devfn_unlock_nop);
++
++CYG_FLASH_DRIVER(malta_flash_dev, &malta_flash_funs, 0, CFI_FLASH_BASE,
++                 CFI_FLASH_BASE + CFI_BLOCKS * BLOCK_SIZE - 1, 1,
++                 malta_block_info, NULL);
+diff --git a/packages/ecos.db b/packages/ecos.db
+index da1790b..aeb61b0 100644
+--- a/packages/ecos.db
++++ b/packages/ecos.db
+@@ -5791,7 +5791,6 @@ target malta_mips32_4kc {
+ 	packages        { CYGPKG_HAL_MIPS
+                           CYGPKG_HAL_MIPS_MIPS32
+                           CYGPKG_HAL_MIPS_MALTA
+-                          CYGPKG_DEVS_FLASH_INTEL_28FXXX
+                           CYGPKG_DEVS_FLASH_MALTA
+                           CYGPKG_IO_PCI
+                           CYGPKG_DEVS_ETH_AMD_PCNET
+@@ -5808,7 +5807,6 @@ target malta_mips64_5kc {
+ 	packages        { CYGPKG_HAL_MIPS
+                           CYGPKG_HAL_MIPS_MIPS64
+                           CYGPKG_HAL_MIPS_MALTA
+-                          CYGPKG_DEVS_FLASH_INTEL_28FXXX
+                           CYGPKG_DEVS_FLASH_MALTA
+                           CYGPKG_IO_PCI
+                           CYGPKG_DEVS_ETH_AMD_PCNET

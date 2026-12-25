@@ -35,6 +35,9 @@ BINARY_TARGET_NAMES += $(BINARY_NAME)-osx
 # ap51-flash flags and options
 CFLAGS += -Wall -W -std=gnu99 -fno-strict-aliasing $(EXTRA_CFLAGS) -MD -MP
 CPPFLAGS += -D_GNU_SOURCE
+# 64 bit off_t on 32 bit glibc and mingw: lseek() must report the real size
+# of large image files, so they can be rejected as too large to process
+CPPFLAGS += -D_FILE_OFFSET_BITS=64
 LDLIBS +=
 
 # disable verbose output; only look at the short options (make >= 4 puts them
@@ -86,6 +89,8 @@ CPPFLAGS += -D$(PLATFORM)
 
 ifeq ($(PLATFORM),LINUX)
   BINARY_SUFFIX =
+  # clock_gettime() lives in librt before glibc 2.17
+  LDLIBS += -lrt
 else ifeq ($(PLATFORM),WIN32)
   BINARY_SUFFIX = .exe
   CPPFLAGS += -D_CONSOLE -D_MBCS -D__USE_MINGW_ANSI_STDIO=1

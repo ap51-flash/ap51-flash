@@ -5,11 +5,21 @@
 Tests
 =====
 
+There are two independent pytest suites. Both run the real ``ap51-flash`` binary
+in a private network namespace and don't need root:
+
 ``simulated/``
-  pytest suite with boot loaders simulated in Python. See its ``README.rst``::
+  boot loaders simulated in Python. It covers all flash modes and checks every
+  frame of ap51-flash::
 
     python3 -m pytest tests/simulated
 
-``harness/``
-  code which doesn't depend on the simulation: control of the ap51-flash
-  process, network namespaces and image generators
+``qemu/``
+  real boot loaders in QEMU. It needs cross compilers and downloads the boot
+  loaders::
+
+    python3 -m pytest tests/qemu
+
+The ``README.rst`` in each directory has the details. ``harness/`` holds the
+code used by both: control of the ap51-flash process, network namespaces and
+image generators.

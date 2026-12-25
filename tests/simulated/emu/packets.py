@@ -125,9 +125,20 @@ def udp(src_ip, dst_ip, sport, dport, payload):
 
 
 def tcp(
-    src_ip, dst_ip, sport, dport, seq, ack, flags, payload=b"", window=8192, options=b""
+    src_ip,
+    dst_ip,
+    sport,
+    dport,
+    seq,
+    ack,
+    flags,
+    payload=b"",
+    window=8192,
+    options=b"",
+    doff=None,
 ):
-    doff = (20 + len(options)) // 4
+    if doff is None:
+        doff = (20 + len(options)) // 4
     hdr = struct.pack(
         "!HHIIBBHHH",
         sport,
@@ -258,9 +269,11 @@ def parse(raw):
     if proto == IPPROTO_UDP:
         if len(l4) < 8:
             raise PacketError("short UDP packet")
-        sport, dport, length = struct.unpack("!HHH", l4[:6])
+        sport, dport, length, csum = struct.unpack("!HHHH", l4[:8])
         if length != len(l4):
             raise PacketError(f"bad UDP length {length} != {len(l4)}")
+        if csum == 0:
+            raise PacketError("UDP checksum missing")
         if checksum(_pseudo_hdr(frame.ip_src, frame.ip_dst, proto, length) + l4) != 0:
             raise PacketError("bad UDP checksum")
         frame.sport, frame.dport = sport, dport

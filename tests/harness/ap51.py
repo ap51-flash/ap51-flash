@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import tty
+from pathlib import Path
 
 SANITIZER_PATTERNS = (
     "ERROR: AddressSanitizer",
@@ -20,6 +21,10 @@ SANITIZER_PATTERNS = (
 
 class Ap51Error(Exception):
     pass
+
+
+def sanitizer_errors(output):
+    return [p for p in SANITIZER_PATTERNS if p in output]
 
 
 class Ap51Flash:
@@ -95,14 +100,18 @@ class Ap51Flash:
         self._finish()
         return self.returncode
 
+    def count_open(self, path):
+        """Number of file descriptors of ap51-flash that refer to path."""
+        fds = Path(f"/proc/{self.proc.pid}/fd")
+        return sum(os.readlink(fd) == str(path) for fd in fds.iterdir())
+
     def sanitizer_errors(self):
-        out = self.output()
-        return [p for p in SANITIZER_PATTERNS if p in out]
+        return sanitizer_errors(self.output())
 
 
 def run(binary, args, timeout=10):
     """Run ap51-flash to completion (for command line checks)."""
-    return subprocess.run(
+    res = subprocess.run(
         [str(binary), *map(str, args)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -110,3 +119,7 @@ def run(binary, args, timeout=10):
         timeout=timeout,
         check=False,
     )
+    # a sanitizer error also gives the exit code != 0 that many tests expect
+    if sanitizer_errors(res.stderr):
+        raise Ap51Error(f"sanitizer error:\n{res.stderr}")
+    return res

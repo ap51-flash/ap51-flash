@@ -162,8 +162,11 @@ class UbntTftpServerDevice(Device):
         ip="192.168.1.20",
         reboot_arp=True,
         lose_acks=(),
+        lose_blocks=(),
         flash_time=10.5,
         early_arp=None,
+        reject_image=False,
+        rrq_after=None,
         **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
@@ -171,7 +174,11 @@ class UbntTftpServerDevice(Device):
         # ap51-flash only takes an ARP as reboot after 10 s of silence
         self.flash_time = flash_time
         self.early_arp = early_arp
+        self.reject_image = reject_image
+        # number of the block after which a read request is sent
+        self.rrq_after = rrq_after
         self.lose_acks = set(lose_acks)
+        self.lose_blocks = set(lose_blocks)
         self.filename = None
         self.mode = None
         self.data = None
@@ -240,10 +247,19 @@ class UbntTftpServerDevice(Device):
             if len(payload) > 512:
                 raise DeviceError("block larger than 512 bytes")
 
-            if block == expected:
+            # the block number on the wire wraps, expected doesn't
+            if block == expected & 0xFFFF:
+                if expected in self.lose_blocks:
+                    self.lose_blocks.discard(expected)
+                    self.log(f"losing block {expected}")
+                    continue
                 data += payload
                 expected += 1
                 last_ack = pk.tftp_ack(block)
+                if block == self.rrq_after:
+                    self.log("read request")
+                    request = pk.tftp_request(pk.TFTP_RRQ, "flash_update")
+                    self.send_udp(mac, ip, 69, port, request)
                 if block in self.lose_acks:
                     self.lose_acks.discard(block)
                     self.log(f"losing ACK {block}")
@@ -251,7 +267,7 @@ class UbntTftpServerDevice(Device):
                 self.send_udp(mac, ip, 69, port, last_ack)
                 if len(payload) < 512:
                     break
-            elif block == expected - 1:
+            elif block == (expected - 1) & 0xFFFF:
                 self.send_udp(mac, ip, 69, port, last_ack)
             else:
                 raise DeviceError(f"got block {block}, expected {expected}")
@@ -264,6 +280,14 @@ class UbntTftpServerDevice(Device):
             self.sleep(self.early_arp, auto_reply=False)
             self.log("early ARP")
             self.send_arp(pk.ARPOP_REQUEST, self.ip, spa=self.ip)
+
+        if self.reject_image:
+            # never silent for 10 s, but still there 10 s after the upload
+            for _ in range(5):
+                self.sleep(3, auto_reply=False)
+                self.log("ARP after rejected image")
+                self.send_arp(pk.ARPOP_REQUEST, self.ip, spa=self.ip)
+            return
 
         # writing flash, nothing is answered
         self.answer_arp = False
@@ -308,11 +332,23 @@ class RedBootDevice(Device):
     )
 
     def __init__(
-        self, ifname, mac, ip="192.168.1.1", flash_8mb=False, reboot_arp=True, **kw
+        self,
+        ifname,
+        mac,
+        ip="192.168.1.1",
+        flash_8mb=False,
+        reboot_arp=True,
+        unreachable=None,
+        load_args=None,
+        **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
         self.version = self.VERSION_8MB if flash_8mb else self.VERSION_4MB
         self.reboot_arp = reboot_arp
+        # name of the file whose load fails without a read request
+        self.unreachable = unreachable
+        # tftp_get() arguments of every load
+        self.load_args = load_args or {}
         self.commands = []
         self.load_addrs = []
         self.loaded = {}
@@ -330,7 +366,7 @@ class RedBootDevice(Device):
 
     # --- TCP ------------------------------------------------------------
 
-    def _tcp(self, flags, payload=b""):
+    def _tcp(self, flags, payload=b"", **kw):
         mac, ip, port = self.peer
         self.send_ip(
             mac,
@@ -345,6 +381,7 @@ class RedBootDevice(Device):
                 self.rcv_nxt or 0,
                 flags,
                 payload,
+                **kw,
             ),
         )
 
@@ -372,6 +409,9 @@ class RedBootDevice(Device):
             raise DeviceError(f"unexpected SYN flags {syn.flags:#x}")
         if syn.tcp_options[:2] != b"\x02\x04":
             raise DeviceError("SYN without MSS option")
+        mss = struct.unpack("!H", syn.tcp_options[2:4])[0]
+        if mss != 1460:
+            raise DeviceError(f"unexpected MSS {mss}")
 
         self.peer = (syn.src, syn.ip_src, syn.sport)
         self.peer_ip = syn.ip_src
@@ -427,12 +467,15 @@ class RedBootDevice(Device):
 
     # --- RedBoot CLI ----------------------------------------------------
 
-    def script(self):
-        self.accept()
-
+    def abort_boot_script(self):
         self.write("== Executing boot script in 5.000 seconds - enter ^C to abort\n")
         if self.read() != "\x03":
             raise DeviceError("expected ^C")
+
+    def script(self):
+        self.accept()
+
+        self.abort_boot_script()
         self.write("^C\nRedBoot> ")
 
         while not self.reset:
@@ -468,7 +511,18 @@ class RedBootDevice(Device):
         if m:
             self.load_addrs.append(m.group(1))
             name = m.group(2)
-            data = self.tftp_get(self.peer[0], self.server_ip, name, options={})
+            if name == self.unreachable:
+                self.write(
+                    f"Unable to reach host {pk.ip_str(self.server_ip)}\nRedBoot> "
+                )
+                return
+            try:
+                data = self.tftp_get(
+                    self.peer[0], self.server_ip, name, options={}, **self.load_args
+                )
+            except Timeout:
+                self.write(f"Can't load '{name}': operation timed out\nRedBoot> ")
+                return
             self.loaded[name] = data
             self.last_loaded = data
             self.write(
@@ -562,10 +616,12 @@ class NetconsoleDevice(Device):
         server_ip="192.168.1.2",
         filename="firmware.bin",
         arp_timeout=10,
+        arp_after_upload=False,
         **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
         self.arp_timeout = arp_timeout
+        self.arp_after_upload = arp_after_upload
         self.server_ip = pk.ip(server_ip)
         self.filename = filename
         self.commands = []
@@ -606,6 +662,10 @@ class NetconsoleDevice(Device):
             "our IP address is 192.168.1.1\n"
         )
         self.data = self.tftp_get(self.server_mac, self.server_ip, self.filename)
+        if self.arp_after_upload:
+            # new U-Boot versions do this whenever the environment changes, the
+            # download sets $filesize
+            self.server_mac = self.arp_resolve(self.server_ip)
         self.console("Erasing flash...\n")
         self.sleep(0.2)
         self.console("DONE!\n")

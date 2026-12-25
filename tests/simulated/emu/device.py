@@ -222,7 +222,7 @@ class Device(threading.Thread):
                 lambda f: f.is_arp and f.arp_op == pk.ARPOP_REPLY and f.spa == tpa,
             )
             if frame:
-                if frame.tpa != self.ip:
+                if frame.tha != self.mac or frame.tpa != self.ip:
                     raise DeviceError(f"bad ARP reply {frame}")
                 if frame.sha != frame.src:
                     raise DeviceError("ARP sha does not match eth source")
@@ -256,6 +256,8 @@ class Device(threading.Thread):
         retries=8,
         lose_blocks=(),
         dup_acks=(),
+        lose_from=None,
+        lose_final_ack=False,
         options=None,
         sport=None,
     ):
@@ -265,6 +267,9 @@ class Device(threading.Thread):
                      client times out and repeats its previous ACK.
         dup_acks:    block numbers whose ACK is sent again, once per
                      occurrence in the list.
+        lose_from:   every copy of this block and of all later ones is
+                     dropped.
+        lose_final_ack: the ACK of the final block is not sent.
         """
         server_ip = pk.ip(server_ip)
         if sport is None:
@@ -308,6 +313,9 @@ class Device(threading.Thread):
             if len(payload) > 512:
                 raise DeviceError("tftp: block larger than 512 bytes")
 
+            if lose_from is not None and expected >= lose_from:
+                continue
+
             if block == (expected & 0xFFFF):
                 if block in lose:
                     lose.discard(block)
@@ -316,6 +324,9 @@ class Device(threading.Thread):
                 tries = 0
                 data += payload
                 last_sent = pk.tftp_ack(block)
+                if lose_final_ack and len(payload) < 512:
+                    self.log(f"tftp: losing final ACK {block}")
+                    break
                 self.send_udp(server_mac, server_ip, sport, 69, last_sent)
                 for _ in range(list(dup_acks).count(block)):
                     self.send_udp(server_mac, server_ip, sport, 69, last_sent)

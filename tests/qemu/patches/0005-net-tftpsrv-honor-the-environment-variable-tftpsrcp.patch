@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sven Eckelmann <sven@narfation.org>
+Date: Tue, 22 Dec 2026 23:34:37 +0100
+Subject: [PATCH] net: tftpsrv: honor the environment variable tftpsrcp
+
+tftpsrv picks a random port to answer a write request. Some TFTP clients,
+like the flashing tool ap51-flash, only accept answers from port 69, as sent
+by the boot loader of Ubiquiti devices.
+
+The TFTP client already takes its port from the environment variable
+tftpsrcp. Use it for the server too. Without the variable, the port stays
+random.
+---
+ net/tftp.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/net/tftp.c b/net/tftp.c
+index beb9d08f..ebf77578 100644
+--- a/net/tftp.c
++++ b/net/tftp.c
+@@ -462,6 +462,7 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
+ 	__be16 *s;
+ 	int i;
+ 	u16 timeout_val_rcvd;
++	__maybe_unused char *ep;
+ 
+ 	if (dest != tftp_our_port) {
+ 			return;
+@@ -522,6 +523,9 @@ static void tftp_handler(uchar *pkt, unsigned dest, struct in_addr sip,
+ 		tftp_remote_ip = sip;
+ 		tftp_remote_port = src;
+ 		tftp_our_port = 1024 + (get_timer(0) % 3072);
++		ep = env_get("tftpsrcp");
++		if (ep)
++			tftp_our_port = simple_strtol(ep, NULL, 10);
+ 		new_transfer();
+ 		tftp_send(); /* Send ACK(0) */
+ 		break;

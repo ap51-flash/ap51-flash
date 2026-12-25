@@ -15,8 +15,12 @@
 
 static const unsigned int my_ip = 3232235801UL;  /* 192.168.1.25 */
 
+/* writing the flash and rebooting takes much longer than this */
+#define TFTP_SERVER_REBOOT_SILENCE_MS 10000
+
 struct tftp_server_priv {
 	int arp_count;
+	uint64_t last_arp_ms;
 };
 
 static void tftp_server_detect_pre(const struct router_type *router_type,
@@ -80,6 +84,33 @@ static void tftp_server_detect_post(struct node *node, const char *packet_buff,
 
 out:
 	return;
+}
+
+void tftp_server_flash_time_set(struct node *node)
+{
+	struct tftp_server_priv *server_priv = node->router_priv;
+
+	server_priv->last_arp_ms = time_ms();
+}
+
+/* returns 1 when an ARP packet of the device, received after the upload,
+ * shows that the flashed firmware came up.
+ *
+ * The boot loader answers our ARP probes (tftp_server_detect_pre()) until
+ * it starts writing the image to flash. When it rejected the image, it
+ * restarts its tftp server, answers the probes again and may send
+ * gratuitous ARP requests. So only an ARP packet after the device was
+ * silent for TFTP_SERVER_REBOOT_SILENCE_MS comes from the flashed firmware.
+ */
+int tftp_server_flash_completed(struct node *node)
+{
+	struct tftp_server_priv *server_priv = node->router_priv;
+	uint64_t now = time_ms();
+	uint64_t last = server_priv->last_arp_ms;
+
+	server_priv->last_arp_ms = now;
+
+	return now - last >= TFTP_SERVER_REBOOT_SILENCE_MS;
 }
 
 const struct router_tftp_server ubnt = {

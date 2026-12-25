@@ -2,11 +2,14 @@
 # SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
 """TFTP client mode: the boot loader downloads the firmware (flashit)."""
 
+import struct
 from dataclasses import dataclass
 
 import pytest
 
+from emu import packets as pk
 from emu.bootloaders import TftpClientDevice
+from emu.device import Link
 from harness import images
 
 OM_SERVER = "192.168.100.8"
@@ -132,7 +135,10 @@ def test_cfg_checksums(env, checksums):
 def test_cfg_crlf(env):
     """fwupgrade.cfg with DOS line endings."""
     fw = images.CeFirmware(["OM2P"], crlf=True)
-    ap51 = env.start(env.image(fw.data))
+    # without a usable fwupgrade.cfg, ap51-flash also waits for this file
+    other = ("other", images.payload(5000, "other"))
+    data = images.ce_image(fw.models, [*fw.entries, other])
+    ap51 = env.start(env.image(data))
     dev = flashit_device(env, Model("OM2P", a("")))
     dev.finish(30)
     check_flashed(dev, fw)
@@ -207,6 +213,35 @@ def test_concurrent_devices(env):
     ap51.wait_for(r"OM5P: flash complete", count=len(devs))
 
 
+def test_source_mac_unique(env):
+    """More than 256 devices don't share a source MAC of ap51-flash."""
+    env.start(env.image(images.CeFirmware(["OM2P"]).data))
+    link = Link(env.link.dev)
+    seen = set()
+    try:
+        for i in range(257):
+            mac = bytes.fromhex("02000000") + i.to_bytes(2, "big")
+            link.send(
+                pk.arp_frame(
+                    pk.ARPOP_REQUEST,
+                    mac,
+                    pk.ip(OM_DEVICE),
+                    pk.ZERO_MAC,
+                    pk.ip(OM_SERVER),
+                )
+            )
+            while True:
+                raw = link.recv(5)
+                assert raw, f"no ARP reply for device {i}"
+                frame = pk.parse(raw)
+                if frame.dst == mac and frame.is_arp:
+                    break
+            seen.add(frame.sha)
+    finally:
+        link.close()
+    assert len(seen) == 257
+
+
 def test_packet_loss(env):
     """Lost DATA blocks: the client repeats its last ACK after a timeout."""
     fw = images.CeFirmware(["OM2P"], kernel_size=20000, rootfs_size=30000)
@@ -219,7 +254,7 @@ def test_packet_loss(env):
 
 
 def test_duplicate_acks(env):
-    """Duplicate ACKs must not corrupt the transfer."""
+    """Duplicate ACKs neither corrupt the transfer nor cause resends."""
     fw = images.CeFirmware(["OM2P"], kernel_size=20000, rootfs_size=30000)
     ap51 = env.start(env.image(fw.data))
     dev = flashit_device(
@@ -228,6 +263,18 @@ def test_duplicate_acks(env):
     dev.finish(60)
     check_flashed(dev, fw)
     ap51.wait_for(r"flash complete")
+    # duplicates right after a DATA block are ignored, otherwise every
+    # following block would be sent twice (Sorcerer's Apprentice syndrome)
+    assert "tftp repeat block" not in ap51.output()
+
+
+def test_ping(env):
+    """ap51-flash answers ICMP echo requests for its address."""
+    fw = images.CeFirmware(["OM2P"])
+    env.start(env.image(fw.data))
+    dev = flashit_device(env, Model("OM2P", a("")), ping=True)
+    dev.finish(30)
+    check_flashed(dev, fw)
 
 
 def test_completion_timer(env):
@@ -240,6 +287,20 @@ def test_completion_timer(env):
     ap51.wait_for(r"image successfully transmitted")
     assert "flash complete" not in ap51.output()
     ap51.wait_for(r"OM2P: flash complete", timeout=20)
+
+
+def test_repeated_final_ack(env):
+    """A repeated final ACK doesn't count the file again.
+
+    Otherwise, the size of the image is reached before the rootfs was sent.
+    """
+    fw = images.CeFirmware(["OM2P"], kernel_size=20000, rootfs_size=10000)
+    ap51 = env.start(env.image(fw.data))
+    # block 40 is the final block of the kernel
+    dev = flashit_device(env, Model("OM2P", a("")), dup_acks=(40, 40))
+    dev.finish(60)
+    check_flashed(dev, fw)
+    ap51.wait_for(r"OM2P: flash complete")
 
 
 def test_missing_file(env):
@@ -278,12 +339,16 @@ def test_no_image_of_type(env):
     ap51.wait_for(r"is of type 'OM2P' that we have no image for")
 
 
-@pytest.mark.parametrize("sep", [":", "-"])
-def test_mac_allowlist(env, sep):
+@pytest.mark.parametrize(
+    "macstr",
+    ["02:00:00:00:03:01", "02-00-00-00-03-01", "2:0:0:0:3:1", "02:00:00:00:03:01\r"],
+    ids=["colon", "dash", "unpadded", "trailing-cr"],
+)
+def test_mac_allowlist(env, macstr):
     fw = images.CeFirmware(["OM2P"])
     allowed = "02:00:00:00:03:01"
     denied = "02:00:00:00:03:02"
-    ap51 = env.start(env.image(fw.data), args=["-m", allowed.replace(":", sep).upper()])
+    ap51 = env.start(env.image(fw.data), args=["-m", macstr])
     dev_ok = flashit_device(env, Model("OM2P", a("")), mac=allowed)
     dev_denied = flashit_device(env, Model("OM2P", a("")), mac=denied, arp_timeout=3)
 
@@ -316,6 +381,39 @@ def test_mr500(env):
     ap51.wait_for(r"MR500 router: flash complete")
 
 
+def test_udp_checksum_zero(env):
+    """A UDP checksum that computes to 0 is sent as 0xffff (RFC 768)."""
+    server, device, sport = "192.168.99.8", "192.168.99.9", 40000
+    img = bytearray(images.uboot_image(1024))
+
+    # choose the last word of DATA block 1 so that the ones' complement sum
+    # of the datagram is 0xffff, i.e. its checksum computes to 0
+    img[510:512] = b"\0\0"
+    length = 8 + 4 + 512
+    datagram = (
+        pk.ip(server)
+        + pk.ip(device)
+        + struct.pack("!BBH", 0, pk.IPPROTO_UDP, length)
+        + struct.pack("!HHHH", 69, sport, length, 0)
+        + pk.tftp_data(1, bytes(img[:512]))
+    )
+    img[510:512] = struct.pack("!H", pk.checksum(datagram))
+
+    ap51 = env.start(env.image(bytes(img)))
+    dev = env.device(
+        TftpClientDevice,
+        DEV_MAC,
+        device,
+        server,
+        b"\0" * 6,
+        filename="mr500.bin",
+        sport=sport,
+    )
+    dev.finish(30)
+    assert dev.flash == {"mr500.bin": bytes(img)}
+    ap51.wait_for(r"MR500 router: flash complete")
+
+
 @pytest.mark.parametrize("filename", ["ras.bin", "RAS.BIN"])
 def test_zyxel(env, filename):
     """Zyxel: the complete Zyxel image is served as ras.bin."""
@@ -333,3 +431,52 @@ def test_zyxel(env, filename):
     assert dev.flash == {filename: img}
     ap51.wait_for(r"device type 'Zyxel' detected")
     ap51.wait_for(r"Zyxel: flash complete")
+
+
+class RawTftpDevice(TftpClientDevice):
+    """Sends raw TFTP datagrams once it knows the address of ap51-flash."""
+
+    def __init__(self, *args, datagrams, **kw):
+        super().__init__(*args, **kw)
+        self.datagrams = datagrams
+
+    def script(self):
+        server_mac = self.arp_resolve(self.server_ip, tha=self.tha)
+        for datagram in self.datagrams:
+            self.send_udp(server_mac, self.server_ip, 40000, 69, datagram)
+
+
+def send_tftp(env, *datagrams):
+    ap51 = env.start(env.image(images.CeFirmware(["OM2P"]).data))
+    dev = env.device(
+        RawTftpDevice, DEV_MAC, OM_DEVICE, OM_SERVER, a(""), datagrams=datagrams
+    )
+    dev.finish(30)
+    return ap51
+
+
+def test_short_datagram(env):
+    """A datagram without a complete TFTP header is ignored."""
+    ap51 = send_tftp(
+        env,
+        struct.pack("!H", pk.TFTP_ERROR),
+        pk.tftp_request(pk.TFTP_RRQ, "nonexistent.bin"),
+    )
+    ap51.wait_for(r"asks for 'nonexistent.bin' - file not found")
+    assert "TFTP error" not in ap51.output()
+
+
+def test_error_message(env):
+    """The message of every TFTP error is printed, but only as plain text."""
+    # the message is not NUL terminated and long enough to need no padding
+    msg = b"disk full \x1b[31m, can't write the file"
+    ap51 = send_tftp(env, struct.pack("!HH", pk.TFTP_ERROR, 3) + msg)
+    ap51.wait_for(r"TFTP error code 3: disk full \[31m, can't write the file\n")
+    assert "\x1b" not in ap51.output()
+
+
+def test_file_name_control_characters(env):
+    """An unknown file name is only printed as plain text."""
+    ap51 = send_tftp(env, pk.tftp_request(pk.TFTP_RRQ, "x\x1b[31m.bin"))
+    ap51.wait_for(r"asks for 'x\[31m.bin' - file not found")
+    assert "\x1b" not in ap51.output()
