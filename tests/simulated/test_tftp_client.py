@@ -410,3 +410,10 @@ def test_error_message(env):
     ap51 = send_tftp(env, struct.pack("!HH", pk.TFTP_ERROR, 3) + msg)
     ap51.wait_for(r"TFTP error code 3: disk full \[31m, can't write the file\n")
     assert "\x1b" not in ap51.output()
+
+
+def test_file_name_control_characters(env):
+    """An unknown file name is only printed as plain text."""
+    ap51 = send_tftp(env, pk.tftp_request(pk.TFTP_RRQ, "x\x1b[31m.bin"))
+    ap51.wait_for(r"asks for 'x\[31m.bin' - file not found")
+    assert "\x1b" not in ap51.output()
