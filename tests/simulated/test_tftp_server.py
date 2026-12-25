@@ -105,3 +105,40 @@ def test_ubnt_no_image(env):
     with pytest.raises(Exception, match="stopped"):
         dev.finish(5)
     assert dev.filename is None
+
+
+def test_ubnt_read_request(env):
+    """A read request doesn't restart the upload."""
+    img = images.ubnt_image(70000)
+    ap51 = env.start(env.image(img))
+    dev = env.device(UbntTftpServerDevice, DEV_MAC, rrq_after=10)
+    dev.finish(60)
+    assert dev.data == expected(img)
+    ap51.wait_for(r"ubiquiti: flash complete")
+
+
+def test_ubnt_lost_first_block(env):
+    """The device repeats its ACK 0. This doesn't open the image again."""
+    img = images.ubnt_image(70000)
+    path = env.image(img)
+    ap51 = env.start(path)
+    dev = env.device(UbntTftpServerDevice, DEV_MAC, lose_blocks=(1,))
+    dev.finish(60)
+    assert dev.data == expected(img)
+    ap51.wait_for(r"ubiquiti: flash complete")
+    assert ap51.count_open(path) == 0
+
+
+def test_ubnt_block_number_wrap(env):
+    """The 16 bit block number wraps after 65535 blocks.
+
+    The ACK before the second lost block has the number 0 again.
+    """
+    img = images.ubnt_image(65536 * 512 + 1000)
+    ap51 = env.start(env.image(img))
+    dev = env.device(UbntTftpServerDevice, DEV_MAC, lose_blocks=(65536, 65537))
+    dev.finish(300)
+    # don't let pytest explain a difference of 32 MiB
+    same = dev.data == expected(img)
+    assert same
+    ap51.wait_for(r"ubiquiti: flash complete")

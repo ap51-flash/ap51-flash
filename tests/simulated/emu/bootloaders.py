@@ -162,9 +162,11 @@ class UbntTftpServerDevice(Device):
         ip="192.168.1.20",
         reboot_arp=True,
         lose_acks=(),
+        lose_blocks=(),
         flash_time=10.5,
         early_arp=None,
         reject_image=False,
+        rrq_after=None,
         **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
@@ -173,7 +175,10 @@ class UbntTftpServerDevice(Device):
         self.flash_time = flash_time
         self.early_arp = early_arp
         self.reject_image = reject_image
+        # number of the block after which a read request is sent
+        self.rrq_after = rrq_after
         self.lose_acks = set(lose_acks)
+        self.lose_blocks = set(lose_blocks)
         self.filename = None
         self.mode = None
         self.data = None
@@ -242,10 +247,19 @@ class UbntTftpServerDevice(Device):
             if len(payload) > 512:
                 raise DeviceError("block larger than 512 bytes")
 
-            if block == expected:
+            # the block number on the wire wraps, expected doesn't
+            if block == expected & 0xFFFF:
+                if expected in self.lose_blocks:
+                    self.lose_blocks.discard(expected)
+                    self.log(f"losing block {expected}")
+                    continue
                 data += payload
                 expected += 1
                 last_ack = pk.tftp_ack(block)
+                if block == self.rrq_after:
+                    self.log("read request")
+                    request = pk.tftp_request(pk.TFTP_RRQ, "flash_update")
+                    self.send_udp(mac, ip, 69, port, request)
                 if block in self.lose_acks:
                     self.lose_acks.discard(block)
                     self.log(f"losing ACK {block}")
@@ -253,7 +267,7 @@ class UbntTftpServerDevice(Device):
                 self.send_udp(mac, ip, 69, port, last_ack)
                 if len(payload) < 512:
                     break
-            elif block == expected - 1:
+            elif block == (expected - 1) & 0xFFFF:
                 self.send_udp(mac, ip, 69, port, last_ack)
             else:
                 raise DeviceError(f"got block {block}, expected {expected}")
@@ -318,11 +332,23 @@ class RedBootDevice(Device):
     )
 
     def __init__(
-        self, ifname, mac, ip="192.168.1.1", flash_8mb=False, reboot_arp=True, **kw
+        self,
+        ifname,
+        mac,
+        ip="192.168.1.1",
+        flash_8mb=False,
+        reboot_arp=True,
+        unreachable=None,
+        load_args=None,
+        **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
         self.version = self.VERSION_8MB if flash_8mb else self.VERSION_4MB
         self.reboot_arp = reboot_arp
+        # name of the file whose load fails without a read request
+        self.unreachable = unreachable
+        # tftp_get() arguments of every load
+        self.load_args = load_args or {}
         self.commands = []
         self.load_addrs = []
         self.loaded = {}
@@ -478,7 +504,18 @@ class RedBootDevice(Device):
         if m:
             self.load_addrs.append(m.group(1))
             name = m.group(2)
-            data = self.tftp_get(self.peer[0], self.server_ip, name, options={})
+            if name == self.unreachable:
+                self.write(
+                    f"Unable to reach host {pk.ip_str(self.server_ip)}\nRedBoot> "
+                )
+                return
+            try:
+                data = self.tftp_get(
+                    self.peer[0], self.server_ip, name, options={}, **self.load_args
+                )
+            except Timeout:
+                self.write(f"Can't load '{name}': operation timed out\nRedBoot> ")
+                return
             self.loaded[name] = data
             self.last_loaded = data
             self.write(

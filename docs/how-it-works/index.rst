@@ -175,8 +175,13 @@ Details:
 * Data blocks are 512 bytes; no TFTP options (block size, transfer size) are
   negotiated. The transfer ends with a block shorter than 512 bytes.
 * Retransmission: if an ACK repeats a block number ap51-flash already saw, the
-  following block is sent again. An ACK for a block that was never sent is
-  reported and the last acknowledged block is resent.
+  following block is sent again - but not within 250 ms after the last data
+  block went out. A delayed (not lost) data block makes the client acknowledge
+  every following block twice, and answering each of these duplicates would
+  send every remaining block twice (Sorcerer's Apprentice syndrome,
+  `RFC 1123`_ section 4.2.3.1). An ACK for a block that was never sent is
+  reported and the block after the last acknowledged one is resent, with the
+  same hold-off.
 * The IP header has TTL 50 and no fragmentation. UDP checksums are filled in.
 * **File names.** For the *combined ext image* (``CE`` header) used by Open
   Mesh, Plasma Cloud and Datto the boot loader first asks for
@@ -257,8 +262,9 @@ with RedBoot's own TFTP client.
 
 ap51-flash contains a minimal TCP implementation for this single connection:
 a SYN with an MSS option, a three-way handshake, data segments with the PSH
-flag, and retransmission of the last segment when RedBoot retransmits. There
-is no window management beyond the fixed MSS and no FIN handling.
+flag, and retransmission of the last segment when RedBoot retransmits (only an
+ACK when RedBoot already acknowledged that segment). There is no window
+management beyond the fixed MSS and no FIN handling.
 
 Wire sequence::
 
@@ -356,7 +362,10 @@ The command sequence step by step, with links to the RedBoot manual:
    ``kernel`` as raw binary via TFTP from the server address set in step 3.
    RedBoot is the TFTP client here and ap51-flash serves the ``kernel`` part
    of the *combined image* exactly as described for the TFTP client mode above. ap51-flash
-   checks that the whole kernel was transferred before continuing.
+   checks that the final block of the kernel was acknowledged, or that RedBoot
+   reported the load after the final block was sent, before continuing. Output
+   that arrives before RedBoot requested the file is ignored, unless it reports
+   the end of the load.
 
 5. `fis init`_ (re)creates the flash partition table, answered with ``y``.
 
@@ -504,6 +513,7 @@ Building ap51-flash with ``make CPPFLAGS=-DDEBUG`` prints every ARP frame
 that is considered during detection.
 
 
+.. _RFC 1123: https://www.rfc-editor.org/rfc/rfc1123
 .. _RFC 1350: https://www.rfc-editor.org/rfc/rfc1350
 .. _RedBoot: https://ecos.sourceware.org/docs-latest/redboot/redboot-guide.html
 .. _TCP port 9000: https://ecos.sourceware.org/docs-latest/redboot/user-interface.html

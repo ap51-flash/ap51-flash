@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import tty
+from pathlib import Path
 
 SANITIZER_PATTERNS = (
     "ERROR: AddressSanitizer",
@@ -94,6 +95,11 @@ class Ap51Flash:
         self.returncode = self.proc.returncode
         self._finish()
         return self.returncode
+
+    def count_open(self, path):
+        """Number of file descriptors of ap51-flash that refer to path."""
+        fds = Path(f"/proc/{self.proc.pid}/fd")
+        return sum(os.readlink(fd) == str(path) for fd in fds.iterdir())
 
     def sanitizer_errors(self):
         out = self.output()

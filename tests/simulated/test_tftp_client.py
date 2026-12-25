@@ -219,7 +219,7 @@ def test_packet_loss(env):
 
 
 def test_duplicate_acks(env):
-    """Duplicate ACKs must not corrupt the transfer."""
+    """Duplicate ACKs neither corrupt the transfer nor cause resends."""
     fw = images.CeFirmware(["OM2P"], kernel_size=20000, rootfs_size=30000)
     ap51 = env.start(env.image(fw.data))
     dev = flashit_device(
@@ -228,6 +228,9 @@ def test_duplicate_acks(env):
     dev.finish(60)
     check_flashed(dev, fw)
     ap51.wait_for(r"flash complete")
+    # duplicates right after a DATA block are ignored, otherwise every
+    # following block would be sent twice (Sorcerer's Apprentice syndrome)
+    assert "tftp repeat block" not in ap51.output()
 
 
 def test_completion_timer(env):
@@ -240,6 +243,20 @@ def test_completion_timer(env):
     ap51.wait_for(r"image successfully transmitted")
     assert "flash complete" not in ap51.output()
     ap51.wait_for(r"OM2P: flash complete", timeout=20)
+
+
+def test_repeated_final_ack(env):
+    """A repeated final ACK doesn't count the file again.
+
+    Otherwise, the size of the image is reached before the rootfs was sent.
+    """
+    fw = images.CeFirmware(["OM2P"], kernel_size=20000, rootfs_size=10000)
+    ap51 = env.start(env.image(fw.data))
+    # block 40 is the final block of the kernel
+    dev = flashit_device(env, Model("OM2P", a("")), dup_acks=(40, 40))
+    dev.finish(60)
+    check_flashed(dev, fw)
+    ap51.wait_for(r"OM2P: flash complete")
 
 
 def test_missing_file(env):
