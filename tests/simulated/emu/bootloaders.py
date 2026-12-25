@@ -162,6 +162,7 @@ class UbntTftpServerDevice(Device):
         ip="192.168.1.20",
         reboot_arp=True,
         lose_acks=(),
+        lose_blocks=(),
         flash_time=10.5,
         early_arp=None,
         reject_image=False,
@@ -177,6 +178,7 @@ class UbntTftpServerDevice(Device):
         # number of the block after which a read request is sent
         self.rrq_after = rrq_after
         self.lose_acks = set(lose_acks)
+        self.lose_blocks = set(lose_blocks)
         self.filename = None
         self.mode = None
         self.data = None
@@ -246,6 +248,10 @@ class UbntTftpServerDevice(Device):
                 raise DeviceError("block larger than 512 bytes")
 
             if block == expected:
+                if block in self.lose_blocks:
+                    self.lose_blocks.discard(block)
+                    self.log(f"losing block {block}")
+                    continue
                 data += payload
                 expected += 1
                 last_ack = pk.tftp_ack(block)
