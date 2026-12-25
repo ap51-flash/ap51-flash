@@ -453,3 +453,17 @@ def test_error_message(env):
     ap51 = send_tftp(env, struct.pack("!HH", pk.TFTP_ERROR, 3) + msg)
     ap51.wait_for(r"TFTP error code 3: disk full \[31m, can't write the file\n")
     assert "\x1b" not in ap51.output()
+
+
+def test_repeated_final_ack(env):
+    """A repeated final ACK doesn't count the file again.
+
+    Otherwise, the size of the image is reached before the rootfs was sent.
+    """
+    fw = images.CeFirmware(["OM2P"], kernel_size=20000, rootfs_size=10000)
+    ap51 = env.start(env.image(fw.data))
+    # block 40 is the final block of the kernel
+    dev = flashit_device(env, Model("OM2P", a("")), dup_acks=(40, 40))
+    dev.finish(60)
+    check_flashed(dev, fw)
+    ap51.wait_for(r"OM2P: flash complete")
