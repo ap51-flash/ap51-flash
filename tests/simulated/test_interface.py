@@ -72,3 +72,12 @@ def test_promisc_killed(env):
     env.ap51.proc.kill()
     env.ap51.proc.wait(10)
     assert link_info(env.link.host)["promiscuity"] == 0
+
+
+def test_interface_removed(env):
+    """Stop when the interface disappears, e.g. an unplugged USB adapter."""
+    env.expect_exit_code = 255
+    env.start(env.image(images.ubnt_image(70000)))
+    env.link.delete()
+    env.ap51.proc.wait(10)
+    assert "interface was removed" in env.ap51.output()
