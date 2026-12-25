@@ -318,11 +318,20 @@ class RedBootDevice(Device):
     )
 
     def __init__(
-        self, ifname, mac, ip="192.168.1.1", flash_8mb=False, reboot_arp=True, **kw
+        self,
+        ifname,
+        mac,
+        ip="192.168.1.1",
+        flash_8mb=False,
+        reboot_arp=True,
+        unreachable=None,
+        **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
         self.version = self.VERSION_8MB if flash_8mb else self.VERSION_4MB
         self.reboot_arp = reboot_arp
+        # name of the file whose load fails without a read request
+        self.unreachable = unreachable
         self.commands = []
         self.load_addrs = []
         self.loaded = {}
@@ -485,6 +494,11 @@ class RedBootDevice(Device):
         if m:
             self.load_addrs.append(m.group(1))
             name = m.group(2)
+            if name == self.unreachable:
+                self.write(
+                    f"Unable to reach host {pk.ip_str(self.server_ip)}\nRedBoot> "
+                )
+                return
             try:
                 data = self.tftp_get(self.peer[0], self.server_ip, name, options={})
             except Timeout:
