@@ -242,6 +242,20 @@ def test_completion_timer(env):
     ap51.wait_for(r"OM2P: flash complete", timeout=20)
 
 
+def test_repeated_final_ack(env):
+    """A repeated final ACK doesn't count the file again.
+
+    Otherwise, the size of the image is reached before the rootfs was sent.
+    """
+    fw = images.CeFirmware(["OM2P"], kernel_size=20000, rootfs_size=10000)
+    ap51 = env.start(env.image(fw.data))
+    # block 40 is the final block of the kernel
+    dev = flashit_device(env, Model("OM2P", a("")), dup_acks=(40, 40))
+    dev.finish(60)
+    check_flashed(dev, fw)
+    ap51.wait_for(r"OM2P: flash complete")
+
+
 def test_missing_file(env):
     """A request for a file that is not in the image is reported."""
     fw = images.CeFirmware(["OM2P"])
