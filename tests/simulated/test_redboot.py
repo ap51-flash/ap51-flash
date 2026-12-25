@@ -100,6 +100,26 @@ def test_redboot_closes_image(env):
     assert ap51.count_open(path) == 0
 
 
+def check_load_failed(dev, name):
+    """The load of the file was the last command, nothing follows it."""
+    with pytest.raises(Exception, match="no data from ap51-flash"):
+        dev.finish(40)
+    assert dev.commands[-1] == f"load -r -b %{{FREEMEMLO}} -m tftp {name}\n"
+    assert dev.commands.count(dev.commands[-1]) == 1
+
+
+def test_redboot_image_removed(env):
+    """Nothing is flashed when the image can't be opened anymore."""
+    _, _, img = ci_firmware()
+    path = env.image(img)
+    ap51 = env.start(path)
+    path.unlink()
+    dev = env.device(RedBootDevice, DEV_MAC)
+    check_load_failed(dev, "kernel")
+    assert not dev.fis
+    ap51.wait_for(r"Error transferring kernel")
+
+
 def test_redboot_concurrent(env):
     """Two RedBoot devices at the same time."""
     _, rootfs, img = ci_firmware()
