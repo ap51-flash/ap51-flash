@@ -37,8 +37,16 @@ CFLAGS += -Wall -W -std=gnu99 -fno-strict-aliasing $(EXTRA_CFLAGS) -MD -MP
 CPPFLAGS += -D_GNU_SOURCE
 LDLIBS +=
 
-# disable verbose output
-ifneq ($(findstring $(MAKEFLAGS),s),s)
+# disable verbose output; only look at the short options (make >= 4 puts them
+# into the first word, long options like --shuffle follow later). make 3.x
+# can put them into any word, next to the long options and possibly the
+# command line variables
+ifeq ($(filter 3.%,$(MAKE_VERSION)),)
+  SHORT_OPTS := $(firstword -$(MAKEFLAGS))
+else
+  SHORT_OPTS := $(filter-out --% $(MAKEOVERRIDES),$(MAKEFLAGS))
+endif
+ifeq ($(findstring s,$(SHORT_OPTS)),)
 ifndef V
   Q_CC = @echo '   ' CC $@;
   Q_LD = @echo '   ' LD $@;
@@ -57,19 +65,24 @@ WINDRES = $(CROSS)windres
 COMPILE.c = $(Q_CC)$(CC) $(CFLAGS) $(CPPFLAGS) $(TARGET_ARCH) -c
 LINK.o = $(Q_LD)$(CC) $(CFLAGS) $(LDFLAGS) $(TARGET_ARCH)
 
-ifeq ($(MAKECMDGOALS),)
-  PLATFORM = LINUX
-else ifeq ($(MAKECMDGOALS),$(BINARY_NAME))
-  PLATFORM = LINUX
-else ifeq ($(MAKECMDGOALS),$(BINARY_NAME).exe)
+# default to a native Linux build; cross builds are selected by their
+# dedicated make goals. These may be combined with other goals (e.g.
+# "make clean ap51-flash.exe"), so look for them anywhere in the goal list.
+ifneq ($(filter $(BINARY_NAME).exe,$(MAKECMDGOALS)),)
+  ifneq ($(filter $(BINARY_NAME) $(BINARY_NAME)-osx all,$(MAKECMDGOALS)),)
+    $(error $(BINARY_NAME).exe cannot be built together with other binaries)
+  endif
   PLATFORM = WIN32
-else ifeq ($(MAKECMDGOALS),$(BINARY_NAME)-osx)
+else ifneq ($(filter $(BINARY_NAME)-osx,$(MAKECMDGOALS)),)
+  ifneq ($(filter $(BINARY_NAME) all,$(MAKECMDGOALS)),)
+    $(error $(BINARY_NAME)-osx cannot be built together with other binaries)
+  endif
   PLATFORM = OSX
+else
+  PLATFORM = LINUX
 endif
 
-ifneq ($(PLATFORM),)
 CPPFLAGS += -D$(PLATFORM)
-endif
 
 ifeq ($(PLATFORM),LINUX)
   BINARY_SUFFIX =
