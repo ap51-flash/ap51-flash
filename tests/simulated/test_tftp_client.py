@@ -411,3 +411,12 @@ def test_short_datagram(env):
     )
     ap51.wait_for(r"asks for 'nonexistent.bin' - file not found")
     assert "TFTP error" not in ap51.output()
+
+
+def test_error_message(env):
+    """The message of every TFTP error is printed, but only as plain text."""
+    # the message is not NUL terminated and long enough to need no padding
+    msg = b"disk full \x1b[31m, can't write the file"
+    ap51 = send_tftp(env, struct.pack("!HH", pk.TFTP_ERROR, 3) + msg)
+    ap51.wait_for(r"TFTP error code 3: disk full \[31m, can't write the file\n")
+    assert "\x1b" not in ap51.output()
