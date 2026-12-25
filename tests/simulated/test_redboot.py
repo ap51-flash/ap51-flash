@@ -184,6 +184,16 @@ def test_redboot_split_output(env):
     ap51.wait_for(r"redboot: flash complete")
 
 
+def test_redboot_unreachable_rootfs(env):
+    """The rootfs is not flashed when RedBoot never requested it."""
+    _, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(RedBootDevice, DEV_MAC, unreachable="rootfs")
+    check_load_failed(dev, "rootfs")
+    assert list(dev.fis) == ["vmlinux.bin.l7"]
+    ap51.wait_for(r"Error transferring rootfs")
+
+
 def test_redboot_concurrent(env):
     """Two RedBoot devices at the same time."""
     _, rootfs, img = ci_firmware()
