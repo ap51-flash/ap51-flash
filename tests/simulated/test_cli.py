@@ -2,11 +2,13 @@
 # SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
 """Command line handling."""
 
+import socket
+
 import pytest
 
 from harness import images
 from harness.ap51 import run
-from harness.netns import VethPair
+from harness.netns import VethPair, ip
 
 
 def test_version(ap51_binary):
@@ -52,6 +54,15 @@ def test_no_image(ap51_binary, tmp_path):
     assert "no images specified" in res.stderr
 
 
+def test_unsupported_image(ap51_binary, tmp_path):
+    path = tmp_path / "random.bin"
+    path.write_bytes(images.payload(70000, "random"))
+    res = run(ap51_binary, ["eth0", path])
+    assert res.returncode != 0
+    assert f"Unsupported image '{path}': ignoring file" in res.stderr
+    assert "no images specified" in res.stderr
+
+
 def test_missing_image(ap51_binary, tmp_path):
     path = tmp_path / "missing.bin"
     res = run(ap51_binary, ["eth0", path])
@@ -71,6 +82,7 @@ def test_malformed_image(ap51_binary, tmp_path, data):
     path = tmp_path / "bad.bin"
     path.write_bytes(data)
     res = run(ap51_binary, ["eth0", path])
+    assert res.returncode != 0
     assert "Unsupported image" in res.stderr
 
 
@@ -87,8 +99,6 @@ def test_interface_down(ap51_binary, tmp_path):
     path.write_bytes(images.ubnt_image(70000))
     link = VethPair()
     try:
-        from harness.netns import ip
-
         ip("link", "set", "dev", link.dev, "down")
         ip("link", "set", "dev", link.host, "down")
         res = run(ap51_binary, [link.host, path])
@@ -96,3 +106,17 @@ def test_interface_down(ap51_binary, tmp_path):
         link.delete()
     assert res.returncode != 0
     assert "is not up & running" in res.stderr
+
+
+def test_interface_index(ap51_binary, tmp_path):
+    """The interface can also be given by its number."""
+    path = tmp_path / "ubnt.bin"
+    path.write_bytes(images.ubnt_image(70000))
+    link = VethPair()
+    try:
+        ip("link", "set", "dev", link.host, "down")
+        res = run(ap51_binary, [socket.if_nametoindex(link.host), path])
+    finally:
+        link.delete()
+    assert res.returncode != 0
+    assert f"interface is not up & running: {link.host}" in res.stderr

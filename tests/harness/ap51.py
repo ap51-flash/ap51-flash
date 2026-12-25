@@ -22,6 +22,10 @@ class Ap51Error(Exception):
     pass
 
 
+def sanitizer_errors(output):
+    return [p for p in SANITIZER_PATTERNS if p in output]
+
+
 class Ap51Flash:
     def __init__(self, binary, args, log_path):
         self.args = [str(binary), *map(str, args)]
@@ -96,13 +100,12 @@ class Ap51Flash:
         return self.returncode
 
     def sanitizer_errors(self):
-        out = self.output()
-        return [p for p in SANITIZER_PATTERNS if p in out]
+        return sanitizer_errors(self.output())
 
 
 def run(binary, args, timeout=10):
     """Run ap51-flash to completion (for command line checks)."""
-    return subprocess.run(
+    res = subprocess.run(
         [str(binary), *map(str, args)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -110,3 +113,7 @@ def run(binary, args, timeout=10):
         timeout=timeout,
         check=False,
     )
+    # a sanitizer error also gives the exit code != 0 that many tests expect
+    if sanitizer_errors(res.stderr):
+        raise Ap51Error(f"sanitizer error:\n{res.stderr}")
+    return res
