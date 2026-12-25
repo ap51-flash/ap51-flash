@@ -294,3 +294,27 @@ def test_redboot_unreachable_rootfs(env):
     check_load_failed(dev, "rootfs")
     assert list(dev.fis) == ["vmlinux.bin.l7"]
     ap51.wait_for(r"Error transferring rootfs")
+
+
+@pytest.mark.parametrize("block", [256, 257], ids=["last-full", "final-empty"])
+def test_redboot_lost_final_block(env, block):
+    """A file is not flashed when its end never reached RedBoot."""
+    # the kernel is padded to 256 blocks and followed by an empty one
+    _, _, img = ci_firmware(kernel_size=0x20000)
+    ap51 = env.start(env.image(img))
+    dev = env.device(RedBootDevice, DEV_MAC, load_args={"lose_from": block})
+    check_load_failed(dev, "kernel")
+    assert not dev.fis
+    ap51.wait_for(r"Error transferring kernel")
+
+
+def test_redboot_lost_final_ack(env):
+    """RedBoot got the whole file, only its final ACK is lost."""
+    kernel, _, img = ci_firmware()
+    ap51 = env.start(env.image(img))
+    dev = env.device(RedBootDevice, DEV_MAC, load_args={"lose_final_ack": True})
+    dev.finish(40)
+    assert dev.commands == expected_commands(
+        "192.168.1.1", "192.168.1.20", len(kernel), False
+    )
+    ap51.wait_for(r"redboot: flash complete")

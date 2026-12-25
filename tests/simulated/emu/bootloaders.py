@@ -339,6 +339,7 @@ class RedBootDevice(Device):
         flash_8mb=False,
         reboot_arp=True,
         unreachable=None,
+        load_args=None,
         **kw,
     ):
         super().__init__(ifname, mac, ip, **kw)
@@ -346,6 +347,8 @@ class RedBootDevice(Device):
         self.reboot_arp = reboot_arp
         # name of the file whose load fails without a read request
         self.unreachable = unreachable
+        # tftp_get() arguments of every load
+        self.load_args = load_args or {}
         self.commands = []
         self.load_addrs = []
         self.loaded = {}
@@ -514,7 +517,9 @@ class RedBootDevice(Device):
                 )
                 return
             try:
-                data = self.tftp_get(self.peer[0], self.server_ip, name, options={})
+                data = self.tftp_get(
+                    self.peer[0], self.server_ip, name, options={}, **self.load_args
+                )
             except Timeout:
                 self.write(f"Can't load '{name}': operation timed out\nRedBoot> ")
                 return
