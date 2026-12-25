@@ -220,3 +220,23 @@ def test_redboot_image_removed(env):
     check_load_failed(dev, "kernel")
     assert not dev.fis
     ap51.wait_for(r"Error transferring kernel")
+
+
+class RepeatedLoadError(RedBootDevice):
+    """Retransmits the error message of a failed load."""
+
+    def write(self, text):
+        super().write(text)
+        if text.startswith("Can't load"):
+            self.seq -= len(text)
+            super().write(text)
+
+
+def test_redboot_acked_command_not_resent(env):
+    """A retransmission doesn't resend a command that was already acked."""
+    _, _, img = ci_firmware()
+    path = env.image(img)
+    env.start(path)
+    path.unlink()  # let the load fail
+    dev = env.device(RepeatedLoadError, DEV_MAC)
+    check_load_failed(dev, "kernel")
