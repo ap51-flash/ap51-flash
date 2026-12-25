@@ -115,3 +115,14 @@ def test_ubnt_read_request(env):
     dev.finish(60)
     assert dev.data == expected(img)
     ap51.wait_for(r"ubiquiti: flash complete")
+
+
+def test_ubnt_lost_first_block(env):
+    """The device repeats its ACK 0. This doesn't open the image again."""
+    img = images.ubnt_image(70000)
+    path = env.image(img)
+    ap51 = env.start(path)
+    dev = env.device(UbntTftpServerDevice, DEV_MAC, lose_blocks=(1,))
+    dev.finish(60)
+    ap51.wait_for(r"ubiquiti: flash complete")
+    assert ap51.count_open(path) == 0
