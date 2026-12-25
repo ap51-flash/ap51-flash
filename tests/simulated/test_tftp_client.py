@@ -2,10 +2,12 @@
 # SPDX-FileCopyrightText: Sven Eckelmann <sven@narfation.org>
 """TFTP client mode: the boot loader downloads the firmware (flashit)."""
 
+import struct
 from dataclasses import dataclass
 
 import pytest
 
+from emu import packets as pk
 from emu.bootloaders import TftpClientDevice
 from harness import images
 
@@ -333,3 +335,36 @@ def test_zyxel(env, filename):
     assert dev.flash == {filename: img}
     ap51.wait_for(r"device type 'Zyxel' detected")
     ap51.wait_for(r"Zyxel: flash complete")
+
+
+class RawTftpDevice(TftpClientDevice):
+    """Sends raw TFTP datagrams once it knows the address of ap51-flash."""
+
+    def __init__(self, *args, datagrams, **kw):
+        super().__init__(*args, **kw)
+        self.datagrams = datagrams
+
+    def script(self):
+        server_mac = self.arp_resolve(self.server_ip, tha=self.tha)
+        for datagram in self.datagrams:
+            self.send_udp(server_mac, self.server_ip, 40000, 69, datagram)
+
+
+def send_tftp(env, *datagrams):
+    ap51 = env.start(env.image(images.CeFirmware(["OM2P"]).data))
+    dev = env.device(
+        RawTftpDevice, DEV_MAC, OM_DEVICE, OM_SERVER, a(""), datagrams=datagrams
+    )
+    dev.finish(30)
+    return ap51
+
+
+def test_short_datagram(env):
+    """A datagram without a complete TFTP header is ignored."""
+    ap51 = send_tftp(
+        env,
+        struct.pack("!H", pk.TFTP_ERROR),
+        pk.tftp_request(pk.TFTP_RRQ, "nonexistent.bin"),
+    )
+    ap51.wait_for(r"asks for 'nonexistent.bin' - file not found")
+    assert "TFTP error" not in ap51.output()
